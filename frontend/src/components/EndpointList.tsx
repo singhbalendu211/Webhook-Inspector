@@ -1,0 +1,47 @@
+import type { Endpoint } from "../types/webhook";
+import EndpointCard from "./EndpointCard";
+
+interface EndpointListProps {
+  endpoints: Endpoint[];
+  selectedId: string | null;
+  isLoading: boolean;
+  error: string | null;
+  onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
+}
+
+const EndpointList = ({
+  endpoints,
+  selectedId,
+  isLoading,
+  error,
+  onSelect,
+  onDelete,
+}: EndpointListProps) => {
+  return (
+    <div className="card-stack">
+      {error ? (
+        <div className="state-error">Error: {error}</div>
+      ) : isLoading ? (
+        <div className="state-box">Loading endpoints...</div>
+      ) : endpoints.length === 0 ? (
+        <div className="state-box">No endpoints yet. Create one above!</div>
+      ) : (
+        endpoints.map((endpoint) => (
+          <EndpointCard
+            key={endpoint.id}
+            id={endpoint.id}
+            name={endpoint.name}
+            slug={endpoint.slug}
+            createdAt={endpoint.created_at}
+            isSelected={endpoint.id === selectedId}
+            onSelect={onSelect}
+            onDelete={onDelete}
+          />
+        ))
+      )}
+    </div>
+  );
+};
+
+export default EndpointList;
