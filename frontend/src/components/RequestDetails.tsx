@@ -1,12 +1,91 @@
-import type { CapturedRequest } from "../types/webhook";
+import { useEffect, useState, type FormEvent } from "react";
+import type { CapturedRequest, WebhookReplay } from "../types/webhook";
 import { getMethodBadgeClass } from "../utils/httpMethod";
+import { getRequestReplays, replayRequest } from "../api/webhookApi";
 
 interface RequestDetailsProps {
   request: CapturedRequest | null;
 }
 
 const RequestDetails = ({ request }: RequestDetailsProps) => {
-  if (!request) {
+ 
+  const [destinationUrl, setDestinationUrl] = useState(""); 
+  const [isReplaying, setIsReplaying] = useState(false); 
+  const [replayError, setReplayError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string; } | null>(null);
+  const [replays, setReplays] = useState<WebhookReplay[]>([]);
+  const [isLoadingReplays, setIsLoadingReplays] = useState(false);
+
+  useEffect(() => {
+  if (!toast) return;
+  const timer = setTimeout(() => setToast(null), 4000);
+  return () => clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(()=>{
+    
+      setReplayError(null);
+
+      if(!request?.id){
+        setReplays([]);
+        return;
+      }
+      const requestId = request.id;
+      async function loadReplays() {
+      setIsLoadingReplays(true);
+      try {
+        const result= await getRequestReplays(requestId);
+        setReplays(result);
+      } catch (error) {
+        setReplayError("Failed to fetch replays.");
+      }finally{
+        setIsLoadingReplays(false);
+      }
+    }
+    loadReplays();
+  }, [request?.id])
+
+  async function handleReplay(e: FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if (!request) return;
+    const trimmed = destinationUrl.trim();
+    if(!trimmed){
+      setReplayError("Destination URL is required");
+      return;
+    }
+    setIsReplaying(true);
+    setReplayError(null);
+
+    const requestId = request.id;
+    try{
+      const newReplay = await replayRequest(requestId, trimmed);
+      setReplays((prev) => [newReplay, ...prev]);
+
+     if (newReplay.status === "success") {
+      setToast({
+        type: "success",
+        message: `Replay succeeded (${newReplay.response_status} in ${newReplay.duration_ms}ms)`,
+      });
+      } else {
+        setToast({
+          type: "error",
+          message:
+            newReplay.error_message ||
+            `Replay failed (HTTP ${newReplay.response_status ?? "ERR"})`,
+        });
+      }
+
+    }catch(err){
+      const msg = err instanceof Error ? err.message : "Replay failed";
+      setReplayError(msg);
+      setToast({ type: "error", message: msg });
+    }finally{
+      setIsReplaying(false);
+    }
+  }
+
+
+   if (!request) {
     return (
       <div className="state-box">
         Select a captured request from the middle panel to inspect its headers, query
@@ -14,7 +93,6 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
       </div>
     );
   }
-
   return (
     <div className="inspector-card">
       <div className="inspector-summary">
@@ -46,6 +124,33 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
       </div>
 
       <div>
+        <h4 className="code-section-title">Replay Request</h4>
+
+        <form onSubmit={handleReplay} className="create-form-row">
+          <input
+            type="text"
+            className="form-input"
+            placeholder="https://httpbin.org/anything"
+            value={destinationUrl}
+            onChange={(e) => {
+              setDestinationUrl(e.target.value);
+              if (replayError) setReplayError(null);
+            }}
+          />
+
+          <button type="submit" className="btn-primary" disabled={isReplaying}>
+            {isReplaying ? "Replaying..." : "Replay Request"}
+          </button>
+        </form>
+        
+        {replayError && (
+          <div className="state-error" style={{ marginTop: "8px" }}>
+            {replayError}
+          </div>
+        )}
+     </div>
+
+      <div>
         <h4 className="code-section-title">Query Parameters</h4>
         <pre className="code-block">
           {JSON.stringify(request.query_params, null, 2)}
@@ -67,6 +172,65 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
             : JSON.stringify(request.body, null, 2)}
         </pre>
       </div>
+
+      <div>
+          <h4 className="code-section-title">
+            Replay History ({replays.length})
+          </h4>
+
+          {isLoadingReplays ? (
+            <div className="state-box">Loading replay history...</div>
+          ) : replays.length === 0 ? (
+            <div className="state-box">No replays yet for this request.</div>
+          ) : (
+            <div className="card-stack">
+              {replays.map((replay) => (
+                <div key={replay.id} className="endpoint-card" style={{ cursor: "default" }}>
+                  <div className="endpoint-card-top">
+                    <span
+                      className={
+                        replay.status === "success"
+                          ? "method-badge method-post"
+                          : "method-badge method-delete"
+                      }
+                    >
+                      {replay.status.toUpperCase()} {replay.response_status ?? "ERR"}
+                    </span>
+                    <span className="request-time" style={{ marginTop: 0 }}>
+                      {replay.duration_ms} ms · {new Date(replay.replayed_at).toLocaleString()}
+                    </span>
+                  </div>
+
+                  <code className="endpoint-slug">{replay.destination_url}</code>
+
+                  {replay.error_message && (
+                    <p className="form-error">{replay.error_message}</p>
+                  )}
+
+                  {replay.response_body && (
+                    <pre className="code-block" style={{ marginTop: "10px", maxHeight: "180px" }}>
+                      {replay.response_body}
+                    </pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {toast && (
+          <div className={`toast ${toast.type === "success" ? "toast-success" : "toast-error"}`}>
+            <span>{toast.message}</span>
+            <button
+              type="button"
+              className="toast-close"
+              onClick={() => setToast(null)}
+              aria-label="Close notification"
+            >
+              ×
+            </button>
+          </div>
+        )}
     </div>
   );
 };

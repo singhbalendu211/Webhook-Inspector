@@ -58,3 +58,15 @@ export interface RequestQueryParams {
   page?: number;
   limit?: number;
 }
+
+export interface WebhookReplay {
+  id: string;
+  request_id: string;
+  destination_url: string;
+  status: "success" | "failed";
+  response_status: number | null;
+  response_body: string | null;
+  duration_ms: number;
+  error_message: string | null;
+  replayed_at: string;
+}

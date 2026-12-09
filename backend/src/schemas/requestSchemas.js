@@ -33,3 +33,16 @@ export const listRequestsQuerySchema = z.object({
     .default(20),
 
 });
+
+export const replayRequestSchema = z.object({
+  destinationUrl: z
+    .string({
+      error: (issue) =>
+        issue.input === undefined
+          ? "Destination URL is required"
+          : "Destination URL must be a string",
+    })
+    .trim()
+    .min(1, "Destination URL cannot be empty")
+    .max(2048, "Destination URL cannot exceed 2048 characters"),
+});

@@ -7,6 +7,8 @@ import { AppError } from "./utils/AppError.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { validateBody, validateParams } from "./middleware/validate.js";
 import { idParamSchema ,createEndpointSchema } from "./schemas/endpointSchemas.js";
+import { replayRequestSchema } from "./schemas/requestSchemas.js";
+import { getReplaysByRequestId, replayCapturedRequest } from "./services/replayService.js";
 
 
 const app = express();
@@ -218,6 +220,29 @@ app.delete("/api/requests/:id", validateParams(idParamSchema), async (req, res, 
     return sendSuccess(res, 200, {"message": "Request deleted"});
   } catch (error) {
     next(error)
+  }
+});
+
+app.post("/api/requests/:id/replay", validateParams(idParamSchema), validateBody(replayRequestSchema), async(req, res, next)=>{
+  try {
+  const {id} = req.params;
+  const{ destinationUrl} = req.body;
+  const replay= await replayCapturedRequest(id, destinationUrl);
+  return sendSuccess(res, 201, { replay });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/requests/:id/replays", validateParams(idParamSchema), async (req, res, next)=>{
+
+  try {
+    const {id} = req.params;
+    const replays= await getReplaysByRequestId(id);
+    return sendSuccess(res, 200, { replays }, { count: replays.length });
+  } catch (error) {
+    next(error);
+    
   }
 });
 

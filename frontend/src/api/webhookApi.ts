@@ -1,4 +1,4 @@
-import type { ApiResponse, CapturedRequest, Endpoint, PaginationMeta, RequestQueryParams } from "../types/webhook";
+import type { ApiResponse, CapturedRequest, Endpoint, PaginationMeta, RequestQueryParams, WebhookReplay } from "../types/webhook";
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 
 async function requestJson<T>(
@@ -48,4 +48,14 @@ export async function getEndpointRequests(endpointId: string, filters: RequestQu
   const url = `/api/endpoints/${endpointId}/requests${qs ? `?${qs}` : ""}`;
   const result= await requestJson<{requests: CapturedRequest[]}>(url);
   return { requests: result.data.requests, pagination: result.pagination};
+}
+
+export async function replayRequest(requestId: string, destinationUrl: string): Promise<WebhookReplay>{
+  const result= await requestJson<{ replay: WebhookReplay }>(`/api/requests/${requestId}/replay`, { method: "POST", body: JSON.stringify({ destinationUrl }) });
+  return result.data.replay;
+}
+
+export async function getRequestReplays(requestId: string): Promise<WebhookReplay[]>{
+  const result= await requestJson<{ replays: WebhookReplay[] }>(`/api/requests/${requestId}/replays`);
+  return result.data.replays;
 }
