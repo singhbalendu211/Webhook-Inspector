@@ -7,11 +7,29 @@ const Header = ({ title, subtitle }: HeaderProps) => {
   return (
     <header className="app-header">
       <div className="header-brand">
-        <span className="header-logo-dot" aria-hidden="true" />
+        <div className="header-icon" aria-hidden="true">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+        </div>
         <div>
           <h1 className="header-title">{title}</h1>
           {subtitle && <p className="header-subtitle">{subtitle}</p>}
         </div>
+      </div>
+
+      <div className="header-status-pill">
+        <span className="header-logo-dot" aria-hidden="true" />
+        <span>Engine Online</span>
       </div>
     </header>
   );
