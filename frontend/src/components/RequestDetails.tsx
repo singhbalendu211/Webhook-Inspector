@@ -2,6 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import type { CapturedRequest, WebhookReplay } from "../types/webhook";
 import { getMethodBadgeClass } from "../utils/httpMethod";
 import { getRequestReplays, replayRequest } from "../api/webhookApi";
+import { formatDateTimeIST } from "../utils/dateTime";
+import { socket } from "../lib/socket";
 
 interface RequestDetailsProps {
   request: CapturedRequest | null;
@@ -45,6 +47,24 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
     loadReplays();
   }, [request?.id])
 
+  useEffect(() => {
+    if (!request?.id) return;
+
+    const handleReplayCreated = (newReplay: WebhookReplay) => {
+      if (newReplay.request_id !== request.id) return;
+
+      setReplays((prev) => {
+        if (prev.some((r) => r.id === newReplay.id)) return prev;
+        return [newReplay, ...prev];
+      });
+    };
+
+    socket.on("replay:created", handleReplayCreated);
+    return () => {
+      socket.off("replay:created", handleReplayCreated);
+    };
+  }, [request?.id]);
+
   async function handleReplay(e: FormEvent<HTMLFormElement>){
     e.preventDefault();
     if (!request) return;
@@ -59,7 +79,9 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
     const requestId = request.id;
     try{
       const newReplay = await replayRequest(requestId, trimmed);
-      setReplays((prev) => [newReplay, ...prev]);
+      setReplays((prev) =>
+        prev.some((r) => r.id === newReplay.id) ? prev : [newReplay, ...prev]
+      );
 
      if (newReplay.status === "success") {
       setToast({
@@ -113,7 +135,7 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
         <div>
           <div className="meta-label">Received At</div>
           <div className="meta-value">
-            {new Date(request.received_at).toLocaleString()}
+            {formatDateTimeIST(request.received_at)}
           </div>
         </div>
 
@@ -197,7 +219,7 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
                       {replay.status.toUpperCase()} {replay.response_status ?? "ERR"}
                     </span>
                     <span className="request-time" style={{ marginTop: 0 }}>
-                      {replay.duration_ms} ms · {new Date(replay.replayed_at).toLocaleString()}
+                      {replay.duration_ms} ms · {formatDateTimeIST(replay.replayed_at)}
                     </span>
                   </div>
 

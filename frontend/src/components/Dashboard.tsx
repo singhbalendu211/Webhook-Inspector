@@ -6,6 +6,7 @@ import EndpointList from "./EndpointList";
 import RequestDetails from "./RequestDetails";
 import { getEndpoints, createEndpoint, deleteEndpoint, getEndpointRequests } from "../api/webhookApi";
 import { socket } from "../lib/socket";
+import { formatDateTimeIST } from "../utils/dateTime";
 
 interface DashboardProps {
   onSocketStatusChange?: (connected: boolean) => void;
@@ -169,7 +170,28 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     };
   }, [selectedEndpointId]);
 
-    useEffect(() => {
+  useEffect(() => {
+    const handleEndpointCreated = (created: Endpoint) => {
+      setEndpoints((prev) =>
+        prev.some((ep) => ep.id === created.id) ? prev : [created, ...prev]
+      );
+    };
+
+    const handleEndpointDeleted = ({ id }: { id: string }) => {
+      setEndpoints((prev) => prev.filter((ep) => ep.id !== id));
+      setSelectedEndpointId((prev) => (prev === id ? null : prev));
+    };
+
+    socket.on("endpoint:created", handleEndpointCreated);
+    socket.on("endpoint:deleted", handleEndpointDeleted);
+
+    return () => {
+      socket.off("endpoint:created", handleEndpointCreated);
+      socket.off("endpoint:deleted", handleEndpointDeleted);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!selectedEndpointId) return;
 
     const handleRequestCaptured = (newRequest: CapturedRequest) => {
@@ -195,11 +217,24 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
       highlightTimersRef.current.push(timer);
     };
 
+    const handleRequestDeleted = ({
+      id,
+      endpoint_id,
+    }: {
+      id: string;
+      endpoint_id?: string;
+    }) => {
+      if (endpoint_id && endpoint_id !== selectedEndpointId) return;
+      setRequests((prev) => prev.filter((req) => req.id !== id));
+      setSelectedRequestId((prev) => (prev === id ? null : prev));
+    };
+
     socket.on("request:captured", handleRequestCaptured);
+    socket.on("request:deleted", handleRequestDeleted);
 
     return () => {
-      
       socket.off("request:captured", handleRequestCaptured);
+      socket.off("request:deleted", handleRequestDeleted);
     };
   }, [selectedEndpointId, methodFilter, debouncedSearch, sortOrder]);
 
@@ -207,7 +242,9 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     try {
       setActionError(null);
       const created = await createEndpoint(name);
-      setEndpoints((prev) => [created, ...prev]);
+      setEndpoints((prev) =>
+        prev.some((ep) => ep.id === created.id) ? prev : [created, ...prev]
+      );
       setSelectedEndpointId(created.id);
     } catch (error) {
       setActionError(
@@ -333,7 +370,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
                       </span>
                     </div>
                     <div className="request-time">
-                      {new Date(req.received_at).toLocaleString()}
+                      {formatDateTimeIST(req.received_at)}
                     </div>
                   </div>
                 );

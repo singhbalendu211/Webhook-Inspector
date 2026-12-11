@@ -1,8 +1,11 @@
+import { formatDateIST, formatDateTimeIST } from "../utils/dateTime";
+
 interface EndpointCardProps {
   id: string;
   name: string;
   slug: string;
   createdAt: string;
+  expiresAt?: string | null;
   isSelected: boolean;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
@@ -13,6 +16,7 @@ const EndpointCard = ({
   name,
   slug,
   createdAt,
+  expiresAt,
   isSelected,
   onSelect,
   onDelete,
@@ -43,7 +47,8 @@ const EndpointCard = ({
       <code className="endpoint-slug">/webhook/{slug}</code>
 
       <div className="endpoint-meta">
-        Created: {new Date(createdAt).toLocaleDateString()}
+        <div>Created: {formatDateIST(createdAt)}</div>
+        {expiresAt && <div>Expires: {formatDateTimeIST(expiresAt)}</div>}
       </div>
     </div>
   );

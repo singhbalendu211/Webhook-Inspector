@@ -34,6 +34,7 @@ const EndpointList = ({
             name={endpoint.name}
             slug={endpoint.slug}
             createdAt={endpoint.created_at}
+            expiresAt={endpoint.expires_at}
             isSelected={endpoint.id === selectedId}
             onSelect={onSelect}
             onDelete={onDelete}

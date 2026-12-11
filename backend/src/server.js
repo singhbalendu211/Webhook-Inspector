@@ -14,6 +14,7 @@ import { getReplaysByRequestId, replayCapturedRequest } from "./services/replayS
 import cors from "cors";
 import { sanitizeHeaders, sanitizePayload } from "./utils/sanitize.js";
 import { apiLimiter, webhookLimiter } from "./middleware/rateLimiter.js";
+import { startEndpointCleanupJob } from "./services/cleanupService.js";
 
 
 const app = express();
@@ -64,20 +65,26 @@ const PORT= process.env.PORT || 5000;
 
 app.post("/api/endpoints", validateBody(createEndpointSchema), async (req, res, next)=>{
     try {
-      const { name } = req.body;
+      const { name, expiresInMinutes } = req.body;
        const slug= generateSlug();
-       const sql= "INSERT INTO webhook_endpoints (slug, name) VALUES ($1, $2) RETURNING id, slug, name, created_at;";
-       const values=[slug, name];
+       const expiresAt= expiresInMinutes? new Date(Date.now()+ expiresInMinutes * 60 * 1000): null;
+       const sql= "INSERT INTO webhook_endpoints (slug, name, expires_at) VALUES ($1, $2, $3) RETURNING id, slug, name, created_at, expires_at;";
+       const values=[slug, name, expiresAt];
 
        const result= await query(sql, values);
 
-      return sendSuccess(res, 201, {
-      id: result.rows[0].id,
-      slug: result.rows[0].slug,
-      name: result.rows[0].name,
-      url: "/webhook/" + result.rows[0].slug,
-      created_at: result.rows[0].created_at
-      });
+      const createdEndpoint = {
+        id: result.rows[0].id,
+        slug: result.rows[0].slug,
+        name: result.rows[0].name,
+        url: "/webhook/" + result.rows[0].slug,
+        created_at: result.rows[0].created_at,
+        expires_at: result.rows[0].expires_at,
+      };
+
+      io.emit("endpoint:created", createdEndpoint);
+
+      return sendSuccess(res, 201, createdEndpoint);
  
     } catch (error) {
         next(error);
@@ -87,7 +94,7 @@ app.post("/api/endpoints", validateBody(createEndpointSchema), async (req, res, 
 
 app.get("/api/endpoints", async (req, res, next) => {
   try {
-    const sql = "SELECT id, slug, name, created_at FROM webhook_endpoints ORDER BY created_at DESC;";
+    const sql = "SELECT id, slug, name, created_at, expires_at FROM webhook_endpoints WHERE expires_at IS NULL OR expires_at > NOW() ORDER BY created_at DESC;";
     const result = await query(sql);
 
     return sendSuccess(res, 200, { endpoints: result.rows }, { count: result.rowCount });
@@ -120,7 +127,10 @@ app.delete("/api/endpoints/:id", validateParams(idParamSchema), async (req, res,
     throw new AppError(404, "ENDPOINT_NOT_FOUND", "Endpoint not found");
   }
 
-  return sendSuccess(res, 200, {"message": "Endpoint deleted"}, {deletedId: result.rows[0].id});
+  const deletedId = result.rows[0].id;
+  io.emit("endpoint:deleted", { id: deletedId });
+
+  return sendSuccess(res, 200, {"message": "Endpoint deleted"}, {deletedId});
   } catch (error) {
     next(error)
   }
@@ -131,14 +141,17 @@ app.all("/webhook/:slug", async (req, res, next) => {
     const { slug } = req.params;
 
     // 1. Look up the endpoint by its slug
-    const endpointQuery = "SELECT id FROM webhook_endpoints WHERE slug = $1;";
+    const endpointQuery = "SELECT id, expires_at FROM webhook_endpoints WHERE slug = $1;";
     const endpointResult = await query(endpointQuery, [slug]);
 
     if (endpointResult.rows.length === 0) {
       throw new AppError(404, "ENDPOINT_NOT_FOUND", "Webhook endpoint not found");
     }
 
-    const endpointId = endpointResult.rows[0].id;
+    const { id: endpointId, expires_at: expiresAt } = endpointResult.rows[0];
+    if (expiresAt && new Date(expiresAt) <= new Date()) {
+      throw new AppError(410, "ENDPOINT_EXPIRED", "This temporary webhook endpoint has expired");
+    }
 
     // 2. Prepare metadata
     const method = req.method;
@@ -244,12 +257,18 @@ app.get("/api/requests/:id", validateParams(idParamSchema), async (req, res, nex
 app.delete("/api/requests/:id", validateParams(idParamSchema), async (req, res, next)=>{
   try {
     const {id} = req.params;
-    const sql="DELETE FROM webhook_requests WHERE id = $1 RETURNING id;";
+    const sql="DELETE FROM webhook_requests WHERE id = $1 RETURNING id, endpoint_id;";
     const result= await query(sql, [id]);
 
     if(result.rowCount===0){
       throw new AppError(404, "REQUEST_NOT_FOUND", "Request not found");
     }
+
+    const deleted = result.rows[0];
+    io.to(getEndpointRoom(deleted.endpoint_id)).emit("request:deleted", {
+      id: deleted.id,
+      endpoint_id: deleted.endpoint_id,
+    });
 
     return sendSuccess(res, 200, {"message": "Request deleted"});
   } catch (error) {
@@ -261,7 +280,13 @@ app.post("/api/requests/:id/replay", validateParams(idParamSchema), validateBody
   try {
   const {id} = req.params;
   const{ destinationUrl} = req.body;
-  const replay= await replayCapturedRequest(id, destinationUrl);
+  const replay = await replayCapturedRequest(
+    id,
+    destinationUrl,
+    (createdReplay, endpointId) => {
+      io.to(getEndpointRoom(endpointId)).emit("replay:created", createdReplay);
+    }
+  );
   return sendSuccess(res, 201, { replay });
   } catch (error) {
     next(error);
@@ -290,4 +315,7 @@ app.use(errorHandler);
 
 httpServer.listen(PORT, () => {
   console.log(`Server is running at http://localhost:${PORT}`);
+  startEndpointCleanupJob(5 * 1000, (deletedIds) => {
+    deletedIds.forEach((id) => io.emit("endpoint:deleted", { id }));
+  });
 });
