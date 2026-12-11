@@ -11,6 +11,9 @@ import { validateBody, validateParams } from "./middleware/validate.js";
 import { idParamSchema ,createEndpointSchema } from "./schemas/endpointSchemas.js";
 import { replayRequestSchema } from "./schemas/requestSchemas.js";
 import { getReplaysByRequestId, replayCapturedRequest } from "./services/replayService.js";
+import cors from "cors";
+import { sanitizeHeaders, sanitizePayload } from "./utils/sanitize.js";
+import { apiLimiter, webhookLimiter } from "./middleware/rateLimiter.js";
 
 
 const app = express();
@@ -44,23 +47,20 @@ io.on("connection", (socket) => {
   });
 });
 
+app.use(
+  cors({
+    origin: process.env.FRONTEND_URL || "http://localhost:5173",
+    credentials: true,
+  })
+);
 app.use(express.json({ limit: "1mb" }));
 app.use(express.text({ type: ["text/*", "application/xml"], limit: "1mb" }));
 
+app.use("/api", apiLimiter);
+app.use("/webhook", webhookLimiter);
+
 const PORT= process.env.PORT || 5000;
 
-function sanitizeHeaders(headers) {
-  const sanitized = { ...headers };
-  
-  if (sanitized["authorization"]) {
-    sanitized["authorization"] = "[REDACTED]";
-  }
-  if (sanitized["cookie"]) {
-    sanitized["cookie"] = "[REDACTED]";
-  }
-  
-  return sanitized;
-}
 
 app.post("/api/endpoints", validateBody(createEndpointSchema), async (req, res, next)=>{
     try {
@@ -144,7 +144,7 @@ app.all("/webhook/:slug", async (req, res, next) => {
     const method = req.method;
     const sanitizedHeaders = sanitizeHeaders(req.headers);
     const queryParams = req.query;
-    const body =  req.body ?? null;
+    const body = sanitizePayload(req.body ?? null);
     const contentType = req.headers["content-type"] || "none";
 
     // 3. Insert into webhook_requests
