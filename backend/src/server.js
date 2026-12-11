@@ -1,4 +1,6 @@
 import express from "express";
+import http from "node:http";
+import { Server } from "socket.io";
 import {query} from "./db.js";
 import { generateSlug } from "./utils/token.js";
 import { sendSuccess } from "./utils/response.js";
@@ -12,6 +14,36 @@ import { getReplaysByRequestId, replayCapturedRequest } from "./services/replayS
 
 
 const app = express();
+const httpServer = http.createServer(app);
+const io = new Server(httpServer, {
+  cors: {
+    origin: process.env.FRONTEND_URL || "http://localhost:5173",
+    methods: ["GET", "POST"],
+  },
+});
+
+const getEndpointRoom = (endpointId) => `endpoint:${endpointId}`;
+io.on("connection", (socket) => {
+    socket.on("join:endpoint", (endpointId) => {
+    if (typeof endpointId !== "string" || !endpointId.trim()) return;
+    const room = getEndpointRoom(endpointId);
+    socket.join(room);
+    console.log(`Socket ${socket.id} joined ${room}`);
+  });
+
+  socket.on("leave:endpoint", (endpointId) => {
+    if (typeof endpointId !== "string" || !endpointId.trim()) return;
+    const room = getEndpointRoom(endpointId);
+    socket.leave(room);
+    console.log(`Socket ${socket.id} left ${room}`);
+  });
+  console.log(`Socket connected: ${socket.id}`);
+
+  socket.on("disconnect", (reason) => {
+    console.log(`Socket disconnected: ${socket.id} (${reason})`);
+  });
+});
+
 app.use(express.json({ limit: "1mb" }));
 app.use(express.text({ type: ["text/*", "application/xml"], limit: "1mb" }));
 
@@ -113,7 +145,7 @@ app.all("/webhook/:slug", async (req, res, next) => {
     const sanitizedHeaders = sanitizeHeaders(req.headers);
     const queryParams = req.query;
     const body =  req.body ?? null;
-    const contentType = req.headers["content-type"] || "unknown";
+    const contentType = req.headers["content-type"] || "none";
 
     // 3. Insert into webhook_requests
     const insertSql = `
@@ -121,7 +153,7 @@ app.all("/webhook/:slug", async (req, res, next) => {
         (endpoint_id, method, headers, query_params, body, content_type)
       VALUES 
         ($1, $2, $3, $4, $5, $6)
-      RETURNING id, received_at;
+      RETURNING id, endpoint_id, method, headers, query_params, body, content_type, received_at;
     `;
 
     const values = [
@@ -134,11 +166,13 @@ app.all("/webhook/:slug", async (req, res, next) => {
     ];
 
     const result = await query(insertSql, values);
+    const capturedRequest = result.rows[0];
+    io.to(getEndpointRoom(endpointId)).emit("request:captured", capturedRequest);
 
     // 4. Return 200 OK to the webhook sender
     return sendSuccess(res, 200, {
-        requestId: result.rows[0].id,
-        receivedAt: result.rows[0].received_at
+        requestId: capturedRequest.id,
+        receivedAt: capturedRequest.received_at
     }, {
         message: "Webhook captured successfully"
     });
@@ -254,6 +288,6 @@ app.use((req, res, next) => {
 
 app.use(errorHandler);
 
-app.listen(PORT, () => {
+httpServer.listen(PORT, () => {
   console.log(`Server is running at http://localhost:${PORT}`);
 });

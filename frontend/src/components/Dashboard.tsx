@@ -5,6 +5,33 @@ import CreateEndpointForm from "./CreateEndpointForm";
 import EndpointList from "./EndpointList";
 import RequestDetails from "./RequestDetails";
 import { getEndpoints, createEndpoint, deleteEndpoint, getEndpointRequests } from "../api/webhookApi";
+import { socket } from "../lib/socket";
+
+//checks if a request matches the current filters (method and search)
+function matchesActiveFilters(
+  req: CapturedRequest,
+  methodFilter: string,
+  search: string
+): boolean {
+  if (methodFilter && req.method.toUpperCase() !== methodFilter.toUpperCase()) {
+    return false;
+  }
+
+  if (search) {
+    const q = search.toLowerCase();
+    const searchable = [
+      req.content_type ?? "",
+      JSON.stringify(req.body ?? ""),
+      JSON.stringify(req.query_params ?? ""),
+    ]
+      .join(" ")
+      .toLowerCase();
+
+    if (!searchable.includes(q)) return false;
+  }
+
+  return true;
+}
 
 const Dashboard = () => {
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
@@ -84,6 +111,70 @@ const Dashboard = () => {
     return () => clearTimeout(timer);
   }, [searchInput]);
 
+
+  useEffect(()=>{
+     const onConnect = () => console.log("connect", socket.id);
+     const onDisconnect = (reason: string) => console.log("disconnect", reason);
+
+    // Listen for successful connection
+    socket.on("connect", onConnect);
+
+    // Listen for disconnection
+    socket.on("disconnect", onDisconnect);
+
+    // Establish socket connection
+    socket.connect();
+
+    // Cleanup when component unmounts
+    return () => {
+      socket.disconnect();
+
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+    };
+
+  }, []);
+
+  useEffect(()=>{
+    if(!selectedEndpointId) return;
+
+    const joinRoom=()=>{
+      socket.emit("join:endpoint", selectedEndpointId);
+    };
+
+    joinRoom();
+    socket.on("connect", joinRoom);
+    return ()=>{
+      socket.off("connect", joinRoom);
+      socket.emit("leave:endpoint", selectedEndpointId);
+    };
+  }, [selectedEndpointId]);
+
+    useEffect(() => {
+    if (!selectedEndpointId) return;
+
+    const handleRequestCaptured = (newRequest: CapturedRequest) => {
+      if (newRequest.endpoint_id && newRequest.endpoint_id !== selectedEndpointId) {
+        return;
+      }
+
+      if (!matchesActiveFilters(newRequest, methodFilter, debouncedSearch)) {
+        return;
+      }
+
+      setRequests((prev) => {
+        if (prev.some((req) => req.id === newRequest.id)) return prev;
+        return sortOrder === "desc" ? [newRequest, ...prev] : [...prev, newRequest];
+      });
+    };
+
+    socket.on("request:captured", handleRequestCaptured);
+
+    return () => {
+      
+      socket.off("request:captured", handleRequestCaptured);
+    };
+  }, [selectedEndpointId, methodFilter, debouncedSearch, sortOrder]);
 
   async function handleCreateEndpoint(name: string) {
     try {
