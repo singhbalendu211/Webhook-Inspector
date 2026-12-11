@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CapturedRequest, Endpoint } from "../types/webhook";
 import { getMethodBadgeClass } from "../utils/httpMethod";
 import CreateEndpointForm from "./CreateEndpointForm";
@@ -6,6 +6,10 @@ import EndpointList from "./EndpointList";
 import RequestDetails from "./RequestDetails";
 import { getEndpoints, createEndpoint, deleteEndpoint, getEndpointRequests } from "../api/webhookApi";
 import { socket } from "../lib/socket";
+
+interface DashboardProps {
+  onSocketStatusChange?: (connected: boolean) => void;
+}
 
 //checks if a request matches the current filters (method and search)
 function matchesActiveFilters(
@@ -33,7 +37,7 @@ function matchesActiveFilters(
   return true;
 }
 
-const Dashboard = () => {
+const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [isEndpointsLoading, setIsEndpointsLoading] = useState(true);
   const [endpointsError, setEndpointsError] = useState<string | null>(null);
@@ -43,6 +47,8 @@ const Dashboard = () => {
   const [isRequestsLoading, setIsRequestsLoading] = useState(false);
   const [requestsError, setRequestsError] = useState<string | null>(null);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const [newRequestIds, setNewRequestIds] = useState<string[]>([]);
+  const highlightTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -112,9 +118,21 @@ const Dashboard = () => {
   }, [searchInput]);
 
 
+  useEffect(() => {
+    return () => {
+      highlightTimersRef.current.forEach(clearTimeout);
+    };
+  }, []);
+
   useEffect(()=>{
-     const onConnect = () => console.log("connect", socket.id);
-     const onDisconnect = (reason: string) => console.log("disconnect", reason);
+     const onConnect = () => {
+       console.log("connect", socket.id);
+       onSocketStatusChange?.(true);
+     };
+     const onDisconnect = (reason: string) => {
+       console.log("disconnect", reason);
+       onSocketStatusChange?.(false);
+     };
 
     // Listen for successful connection
     socket.on("connect", onConnect);
@@ -124,16 +142,17 @@ const Dashboard = () => {
 
     // Establish socket connection
     socket.connect();
+    onSocketStatusChange?.(socket.connected);
 
     // Cleanup when component unmounts
     return () => {
-      socket.disconnect();
-
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
+      socket.disconnect();
+      onSocketStatusChange?.(false);
     };
 
-  }, []);
+  }, [onSocketStatusChange]);
 
   useEffect(()=>{
     if(!selectedEndpointId) return;
@@ -166,6 +185,14 @@ const Dashboard = () => {
         if (prev.some((req) => req.id === newRequest.id)) return prev;
         return sortOrder === "desc" ? [newRequest, ...prev] : [...prev, newRequest];
       });
+
+      setNewRequestIds((prev) =>
+        prev.includes(newRequest.id) ? prev : [...prev, newRequest.id]
+      );
+      const timer = setTimeout(() => {
+        setNewRequestIds((prev) => prev.filter((id) => id !== newRequest.id));
+      }, 1800);
+      highlightTimersRef.current.push(timer);
     };
 
     socket.on("request:captured", handleRequestCaptured);
@@ -290,11 +317,12 @@ const Dashboard = () => {
             <div className="card-stack">
               {requests.map((req) => {
                 const isReqSelected = req.id === selectedRequestId;
+                const isNew = newRequestIds.includes(req.id);
                 return (
                   <div
                     key={req.id}
                     onClick={() => setSelectedRequestId(req.id)}
-                    className={`request-row ${isReqSelected ? "active" : ""}`}
+                    className={`request-row ${isReqSelected ? "active" : ""} ${isNew ? "is-new" : ""}`}
                   >
                     <div className="request-row-top">
                       <span className={getMethodBadgeClass(req.method)}>

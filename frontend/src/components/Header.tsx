@@ -1,9 +1,10 @@
 interface HeaderProps {
   title: string;
   subtitle?: string;
+  isLive?: boolean;
 }
 
-const Header = ({ title, subtitle }: HeaderProps) => {
+const Header = ({ title, subtitle, isLive = false }: HeaderProps) => {
   return (
     <header className="app-header">
       <div className="header-brand">
@@ -27,9 +28,9 @@ const Header = ({ title, subtitle }: HeaderProps) => {
         </div>
       </div>
 
-      <div className="header-status-pill">
+      <div className={`header-status-pill ${isLive ? "live" : "offline"}`}>
         <span className="header-logo-dot" aria-hidden="true" />
-        <span>Engine Online</span>
+        <span>{isLive ? "Live · Connected" : "Connecting..."}</span>
       </div>
     </header>
   );
