@@ -12,11 +12,16 @@ import { idParamSchema ,createEndpointSchema } from "./schemas/endpointSchemas.j
 import { replayRequestSchema } from "./schemas/requestSchemas.js";
 import { getReplaysByRequestId, replayCapturedRequest } from "./services/replayService.js";
 import cors from "cors";
+import helmet from "helmet";
 import { sanitizeHeaders, sanitizePayload } from "./utils/sanitize.js";
-import { apiLimiter, webhookLimiter } from "./middleware/rateLimiter.js";
+import {
+  apiLimiter,
+  authLimiter,
+  replayLimiter,
+  webhookLimiter,
+} from "./middleware/rateLimiter.js";
 import { startEndpointCleanupJob } from "./services/cleanupService.js";
 import bcrypt from "bcryptjs";
-import { authLimiter } from "./middleware/rateLimiter.js";
 import { getJwtSecret, requireAuth, signAuthToken } from "./middleware/auth.js";
 import { registerSchema, loginSchema } from "./schemas/authSchemas.js";
 import jwt from "jsonwebtoken";
@@ -83,6 +88,7 @@ io.on("connection", (socket) => {
   });
 });
 
+app.use(helmet());
 app.use(
   cors({
     origin: process.env.FRONTEND_URL || "http://localhost:5173",
@@ -266,7 +272,7 @@ app.all("/webhook/:slug", async (req, res, next) => {
     // 2. Prepare metadata
     const method = req.method;
     const sanitizedHeaders = sanitizeHeaders(req.headers);
-    const queryParams = req.query;
+    const queryParams = sanitizePayload(req.query ?? {});
     const body = sanitizePayload(req.body ?? null);
     const contentType = req.headers["content-type"] || "none";
 
@@ -391,7 +397,7 @@ app.delete("/api/requests/:id", requireAuth, validateParams(idParamSchema), asyn
   }
 });
 
-app.post("/api/requests/:id/replay", requireAuth, validateParams(idParamSchema), validateBody(replayRequestSchema), async(req, res, next)=>{
+app.post("/api/requests/:id/replay", requireAuth, replayLimiter, validateParams(idParamSchema), validateBody(replayRequestSchema), async(req, res, next)=>{
   try {
   const {id} = req.params;
   const{ destinationUrl} = req.body;

@@ -34,3 +34,9 @@ export const authLimiter = createLimiter(
   20,
   "Too many authentication attempts, please try again later."
 );
+
+export const replayLimiter = createLimiter(
+  60 * 1000,
+  20,
+  "Replay rate limit exceeded, please wait a moment."
+);

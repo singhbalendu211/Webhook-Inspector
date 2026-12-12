@@ -23,13 +23,16 @@ const SENSITIVE_BODY_KEYS = new Set([
   "cvv",
 ]);
 
-export function sanitizeHeaders(headers = {}) {
-  const sanitized = { ...headers };
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
-  for (const key of Object.keys(sanitized)) {
-    if (SENSITIVE_HEADERS.has(key.toLowerCase())) {
-      sanitized[key] = "[REDACTED]";
-    }
+export function sanitizeHeaders(headers = {}) {
+  const sanitized = {};
+
+  for (const key of Object.keys(headers)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
+    sanitized[key] = SENSITIVE_HEADERS.has(key.toLowerCase())
+      ? "[REDACTED]"
+      : headers[key];
   }
 
   return sanitized;
@@ -43,6 +46,7 @@ export function sanitizePayload(value) {
   if (value && typeof value === "object") {
     const sanitized = {};
     for (const [key, val] of Object.entries(value)) {
+      if (UNSAFE_OBJECT_KEYS.has(key)) continue;
       sanitized[key] = SENSITIVE_BODY_KEYS.has(key.toLowerCase())
         ? "[REDACTED]"
         : sanitizePayload(val);

@@ -1,6 +1,11 @@
+import http from "node:http";
+import https from "node:https";
 import { query } from "../db.js";
 import { AppError } from "../utils/AppError.js";
 import { assertSafeDestinationUrl } from "../utils/ssrfGuard.js";
+
+const MAX_RESPONSE_BYTES = 10 * 1024; // Cap captured response at 10KB to prevent OOM
+const REPLAY_TIMEOUT_MS = 5000;
 
 // Headers that belong ONLY to the original network hop (must be stripped)
 const BLOCKED_HEADERS = new Set([
@@ -15,7 +20,6 @@ const BLOCKED_HEADERS = new Set([
 function buildForwardHeaders(savedHeaders = {}) {
   const clean = {};
 
-  // Object.entries turns { a: 1, b: 2 } into [["a", 1], ["b", 2]] so we can loop!
   for (const [key, value] of Object.entries(savedHeaders)) {
     const lower = key.toLowerCase();
     if (BLOCKED_HEADERS.has(lower)) continue; // skip blocked transport headers
@@ -28,34 +32,125 @@ function buildForwardHeaders(savedHeaders = {}) {
   return clean;
 }
 
-
 function prepareOutgoingRequest(original, safeUrl) {
   const urlObj = new URL(safeUrl);
 
-  // Re-attach any saved query parameters (e.g. ?ping=1)
+  // Re-attach non-redacted saved query parameters (e.g. ?ping=1)
   if (original.query_params && typeof original.query_params === "object") {
     for (const [key, val] of Object.entries(original.query_params)) {
-      urlObj.searchParams.append(key, String(val));
+      if (val === "[REDACTED]") continue;
+      if (Array.isArray(val)) {
+        val.forEach((item) => {
+          if (item !== "[REDACTED]") {
+            urlObj.searchParams.append(key, String(item));
+          }
+        });
+      } else {
+        urlObj.searchParams.append(key, String(val));
+      }
     }
   }
 
-  const fetchOptions = {
-    method: original.method,
-    headers: buildForwardHeaders(original.headers),
-    signal: AbortSignal.timeout(5000),
-    redirect: "manual",
-  };
+  const headers = buildForwardHeaders(original.headers);
 
   // HTTP spec: GET and HEAD requests cannot carry a body
+  let body = null;
   const hasBody = original.body !== null && original.body !== undefined;
   if (original.method !== "GET" && original.method !== "HEAD" && hasBody) {
-    fetchOptions.body =
+    body =
       typeof original.body === "string"
         ? original.body
         : JSON.stringify(original.body);
   }
 
-  return { targetUrl: urlObj.toString(), fetchOptions };
+  return {
+    targetUrl: urlObj.toString(),
+    method: original.method,
+    headers,
+    body,
+  };
+}
+
+function sendPinnedHttpRequest({
+  targetUrl,
+  method,
+  headers,
+  body,
+  pinnedAddress,
+  pinnedFamily,
+}) {
+  return new Promise((resolve, reject) => {
+    const urlObj = new URL(targetUrl);
+    const transport = urlObj.protocol === "https:" ? https : http;
+    let settled = false;
+
+    const finishResolve = (result) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+
+    const finishReject = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+
+    const req = transport.request(
+      urlObj,
+      {
+        method,
+        headers,
+        signal: AbortSignal.timeout(REPLAY_TIMEOUT_MS),
+        lookup: (_hostname, opts, cb) => {
+          // Pin to the exact IP validated by assertSafeDestinationUrl (prevents DNS rebinding)
+          if (opts && opts.all) {
+            return cb(null, [{ address: pinnedAddress, family: pinnedFamily }]);
+          }
+          return cb(null, pinnedAddress, pinnedFamily);
+        },
+      },
+      (res) => {
+        const chunks = [];
+        let totalBytes = 0;
+
+        res.on("data", (chunk) => {
+          const remaining = MAX_RESPONSE_BYTES - totalBytes;
+          if (remaining > 0) {
+            chunks.push(chunk.subarray(0, remaining));
+            totalBytes += Math.min(chunk.length, remaining);
+          }
+
+          if (totalBytes >= MAX_RESPONSE_BYTES) {
+            res.destroy();
+          }
+        });
+
+        res.on("end", () => {
+          finishResolve({
+            status: res.statusCode ?? 0,
+            bodyText: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+
+        res.on("close", () => {
+          finishResolve({
+            status: res.statusCode ?? 0,
+            bodyText: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+
+        res.on("error", finishReject);
+      }
+    );
+
+    req.on("error", finishReject);
+
+    if (body !== null) {
+      req.write(body);
+    }
+    req.end();
+  });
 }
 
 export async function replayCapturedRequest(
@@ -64,7 +159,7 @@ export async function replayCapturedRequest(
   userId,
   onReplayCreated
 ) {
-  // 1. Retrieve the previously captured request
+  // 1. Retrieve the previously captured request (owned by this user)
   const requestResult = await query(
     `SELECT wr.*
     FROM webhook_requests wr
@@ -79,11 +174,15 @@ export async function replayCapturedRequest(
 
   const original = requestResult.rows[0];
 
-  // 2. Run SSRF guard BEFORE making any network call
-  const safeUrl = await assertSafeDestinationUrl(destinationUrl);
-  const { targetUrl, fetchOptions } = prepareOutgoingRequest(original, safeUrl);
+  // 2. Run SSRF guard BEFORE making any network call and pin the verified IP
+  const { url: safeUrl, pinnedAddress, pinnedFamily } =
+    await assertSafeDestinationUrl(destinationUrl);
+  const { targetUrl, method, headers, body } = prepareOutgoingRequest(
+    original,
+    safeUrl
+  );
 
-  // 3. Execute outgoing HTTP request and capture status/body/errors
+  // 3. Execute outgoing HTTP request and capture bounded status/body/errors
   let status = "failed";
   let responseStatus = null;
   let responseBody = null;
@@ -91,18 +190,23 @@ export async function replayCapturedRequest(
   const startTime = Date.now();
 
   try {
-    const response = await fetch(targetUrl, fetchOptions);
+    const response = await sendPinnedHttpRequest({
+      targetUrl,
+      method,
+      headers,
+      body,
+      pinnedAddress,
+      pinnedFamily,
+    });
     responseStatus = response.status;
-
-    const rawText = await response.text();
-    responseBody = rawText.slice(0, 10000); // Cap at 10KB so huge responses never bloat DB
+    responseBody = response.bodyText;
 
     status = response.status >= 200 && response.status < 400 ? "success" : "failed";
   } catch (err) {
     status = "failed";
     errorMessage =
-      err.name === "TimeoutError"
-        ? "Request timed out after 5000ms"
+      err.name === "TimeoutError" || err.name === "AbortError"
+        ? `Request timed out after ${REPLAY_TIMEOUT_MS}ms`
         : err.message;
   }
 
