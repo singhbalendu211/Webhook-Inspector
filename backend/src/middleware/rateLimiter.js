@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import {rateLimit} from "express-rate-limit";
 
 const createLimiter = (windowMs, limit, message) =>
   rateLimit({
