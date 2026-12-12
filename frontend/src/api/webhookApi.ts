@@ -1,14 +1,30 @@
-import type { ApiResponse, CapturedRequest, Endpoint, PaginationMeta, RequestQueryParams, WebhookReplay } from "../types/webhook";
+import type { ApiResponse, CapturedRequest, Endpoint, PaginationMeta, RequestQueryParams, WebhookReplay, AuthResponseData, User } from "../types/webhook";
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
+
+const TOKEN_STORAGE_KEY = "webhook_engine_token";
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setAuthToken(token: string): void {
+  localStorage.setItem(TOKEN_STORAGE_KEY, token);
+}
+
+export function clearAuthToken(): void {
+  localStorage.removeItem(TOKEN_STORAGE_KEY);
+}
 
 async function requestJson<T>(
   url: string,
   options?: RequestInit
 ): Promise<{ data: T; count?: number; pagination?: PaginationMeta }>{
 
+  const token= getAuthToken();
   const res = await fetch(`${API_BASE_URL}${url}`, {
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options?.headers || {}),
     },
     ...options,
@@ -58,4 +74,32 @@ export async function replayRequest(requestId: string, destinationUrl: string): 
 export async function getRequestReplays(requestId: string): Promise<WebhookReplay[]>{
   const result= await requestJson<{ replays: WebhookReplay[] }>(`/api/requests/${requestId}/replays`);
   return result.data.replays;
+}
+
+export async function registerUser(
+  name: string,
+  email: string,
+  password: string
+): Promise<AuthResponseData> {
+  const result = await requestJson<AuthResponseData>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify({ name, email, password }),
+  });
+  return result.data;
+}
+
+export async function loginUser(
+  email: string,
+  password: string
+): Promise<AuthResponseData> {
+  const result = await requestJson<AuthResponseData>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  return result.data;
+}
+
+export async function getCurrentUser(): Promise<User> {
+  const result = await requestJson<{ user: User }>("/api/auth/me");
+  return result.data.user;
 }

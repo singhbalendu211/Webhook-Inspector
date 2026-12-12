@@ -1,14 +1,19 @@
 import { query } from "../db.js";
 import { listRequestsQuerySchema } from "../schemas/requestSchemas.js";
 
-export async function findRequests(queryParams, fixedEndpointID = null) {
+export async function findRequests(queryParams, fixedEndpointID = null, userId= null) {
     const conditions = [];
     const values = [];
     const parsed = listRequestsQuerySchema.parse(queryParams);
     const targetEndpointId = fixedEndpointID || parsed.endpointId;
     if (targetEndpointId) {
      values.push(targetEndpointId);
-    conditions.push(`endpoint_id = $${values.length}`);
+    conditions.push(`wr.endpoint_id = $${values.length}`);
+    }
+
+    if (userId) {
+    values.push(userId);
+    conditions.push(`we.user_id = $${values.length}`);
     }
    
     const sortColumn = parsed.sortBy;
@@ -50,8 +55,13 @@ export async function findRequests(queryParams, fixedEndpointID = null) {
    const { page, limit } = parsed;
     const offset = (page - 1) * limit;
 
+    const fromClause = `
+    FROM webhook_requests wr
+    JOIN webhook_endpoints we ON wr.endpoint_id = we.id
+    `;
+
     // Count total matching rows BEFORE adding LIMIT/OFFSET
-    const countSql = `SELECT COUNT(*)::int as total FROM webhook_requests where ${whereClause}`;
+    const countSql = `SELECT COUNT(*)::int as total ${fromClause} where ${whereClause}`;
     const countResult = await query(countSql, values);
     const total = countResult.rows[0].total;
     const totalPages = Math.ceil(total / limit);
@@ -60,12 +70,12 @@ export async function findRequests(queryParams, fixedEndpointID = null) {
     const paginatedValues = [...values, limit, offset];
     const orderByClause =
         sortColumn === "received_at"
-            ? `ORDER BY received_at ${sortOrder}, id DESC`
-            : `ORDER BY ${sortColumn} ${sortOrder}, received_at DESC, id DESC`;
+            ? `ORDER BY received_at ${sortOrder}, wr.id DESC`
+            : `ORDER BY ${sortColumn} ${sortOrder}, received_at DESC, wr.id DESC`;
 
     const sql = `
-      SELECT id, endpoint_id, method, headers, query_params, body, content_type, received_at
-      FROM webhook_requests
+      SELECT wr.id, wr.endpoint_id, wr.method, wr.headers, wr.query_params, wr.body, wr.content_type, wr.received_at
+      ${fromClause}
       WHERE ${whereClause}
       ${orderByClause}
       LIMIT $${values.length + 1} OFFSET $${values.length + 2};`;

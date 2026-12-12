@@ -15,6 +15,11 @@ import cors from "cors";
 import { sanitizeHeaders, sanitizePayload } from "./utils/sanitize.js";
 import { apiLimiter, webhookLimiter } from "./middleware/rateLimiter.js";
 import { startEndpointCleanupJob } from "./services/cleanupService.js";
+import bcrypt from "bcryptjs";
+import { authLimiter } from "./middleware/rateLimiter.js";
+import { getJwtSecret, requireAuth, signAuthToken } from "./middleware/auth.js";
+import { registerSchema, loginSchema } from "./schemas/authSchemas.js";
+import jwt from "jsonwebtoken";
 
 
 const app = express();
@@ -27,12 +32,42 @@ const io = new Server(httpServer, {
 });
 
 const getEndpointRoom = (endpointId) => `endpoint:${endpointId}`;
+const getUserRoom = (userId) => `user:${userId}`;
+
+io.use((socket, next) => {
+  const token = socket.handshake.auth?.token;
+  if (!token) {
+    return next(new Error("Authentication required"));
+  }
+
+  try {
+    const decoded = jwt.verify(token, getJwtSecret());
+    socket.user = { id: decoded.userId, email: decoded.email };
+    next();
+  } catch {
+    next(new Error("Invalid or expired token"));
+  }
+});
+
 io.on("connection", (socket) => {
-    socket.on("join:endpoint", (endpointId) => {
+    socket.join(getUserRoom(socket.user.id));
+    socket.on("join:endpoint", async (endpointId) => {
     if (typeof endpointId !== "string" || !endpointId.trim()) return;
-    const room = getEndpointRoom(endpointId);
-    socket.join(room);
-    console.log(`Socket ${socket.id} joined ${room}`);
+    try {
+      const check = await query(
+      "SELECT id FROM webhook_endpoints WHERE id = $1 AND user_id = $2;",
+      [endpointId, socket.user.id]
+      );
+      if (check.rows.length === 0) return; // Not found or belongs to another user
+
+      const room = getEndpointRoom(endpointId);
+      socket.join(room);
+      console.log(`Socket ${socket.id} joined ${room}`);
+
+
+    } catch (error) {
+      console.error("Failed to join endpoint room:", error.message);
+    }
   });
 
   socket.on("leave:endpoint", (endpointId) => {
@@ -63,13 +98,88 @@ app.use("/webhook", webhookLimiter);
 const PORT= process.env.PORT || 5000;
 
 
-app.post("/api/endpoints", validateBody(createEndpointSchema), async (req, res, next)=>{
+app.post("/api/auth/register", authLimiter, validateBody(registerSchema), async (req, res, next) => {
+  try {
+    const { name, email, password } = req.body;
+
+    const existing = await query("SELECT id FROM users WHERE email = $1;", [email]);
+    if (existing.rows.length > 0) {
+      throw new AppError(409, "EMAIL_EXISTS", "An account with this email already exists");
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+    const sql = `
+      INSERT INTO users (name, email, password_hash)
+      VALUES ($1, $2, $3)
+      RETURNING id, name, email, created_at;
+    `;
+    const result = await query(sql, [name, email, passwordHash]);
+    const user = result.rows[0];
+    const token = signAuthToken(user);
+
+    return sendSuccess(res, 201, { user, token });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/login", authLimiter, validateBody(loginSchema), async (req, res, next) => {
+  try {
+    const { email, password } = req.body;
+
+    const result = await query(
+      "SELECT id, name, email, password_hash, created_at FROM users WHERE email = $1;",
+      [email]
+    );
+
+    if (result.rows.length === 0) {
+      throw new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password");
+    }
+
+    const row = result.rows[0];
+    const isMatch = await bcrypt.compare(password, row.password_hash);
+    if (!isMatch) {
+      throw new AppError(401, "INVALID_CREDENTIALS", "Invalid email or password");
+    }
+
+    const user = {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      created_at: row.created_at,
+    };
+    const token = signAuthToken(user);
+
+    return sendSuccess(res, 200, { user, token });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.get("/api/auth/me", requireAuth, async (req, res, next) => {
+  try {
+    const result = await query(
+      "SELECT id, name, email, created_at FROM users WHERE id = $1;",
+      [req.user.id]
+    );
+
+    if (result.rows.length === 0) {
+      throw new AppError(401, "UNAUTHORIZED", "User no longer exists");
+    }
+
+    return sendSuccess(res, 200, { user: result.rows[0] });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/endpoints", requireAuth, validateBody(createEndpointSchema), async (req, res, next)=>{
     try {
       const { name, expiresInMinutes } = req.body;
        const slug= generateSlug();
        const expiresAt= expiresInMinutes? new Date(Date.now()+ expiresInMinutes * 60 * 1000): null;
-       const sql= "INSERT INTO webhook_endpoints (slug, name, expires_at) VALUES ($1, $2, $3) RETURNING id, slug, name, created_at, expires_at;";
-       const values=[slug, name, expiresAt];
+       const sql= "INSERT INTO webhook_endpoints ( user_id, slug, name, expires_at) VALUES ($1, $2, $3, $4) RETURNING id, slug, name, created_at, expires_at;";
+       const values=[req.user.id, slug, name, expiresAt];
 
        const result= await query(sql, values);
 
@@ -82,7 +192,7 @@ app.post("/api/endpoints", validateBody(createEndpointSchema), async (req, res, 
         expires_at: result.rows[0].expires_at,
       };
 
-      io.emit("endpoint:created", createdEndpoint);
+      io.to(getUserRoom(req.user.id)).emit("endpoint:created", createdEndpoint)
 
       return sendSuccess(res, 201, createdEndpoint);
  
@@ -92,10 +202,10 @@ app.post("/api/endpoints", validateBody(createEndpointSchema), async (req, res, 
 
 });
 
-app.get("/api/endpoints", async (req, res, next) => {
+app.get("/api/endpoints", requireAuth, async (req, res, next) => {
   try {
-    const sql = "SELECT id, slug, name, created_at, expires_at FROM webhook_endpoints WHERE expires_at IS NULL OR expires_at > NOW() ORDER BY created_at DESC;";
-    const result = await query(sql);
+    const sql = "SELECT id, slug, name, created_at, expires_at FROM webhook_endpoints WHERE user_id= $1 AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC;";
+    const result = await query(sql, [req.user.id]);
 
     return sendSuccess(res, 200, { endpoints: result.rows }, { count: result.rowCount });
   } catch (error) {
@@ -103,10 +213,10 @@ app.get("/api/endpoints", async (req, res, next) => {
   }
 });
 
-app.get("/api/endpoints/:id", validateParams(idParamSchema), async (req, res, next) => {
+app.get("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const { id } = req.params;
-    const result = await query("SELECT * FROM webhook_endpoints WHERE id = $1;", [id]);
+    const result = await query("SELECT * FROM webhook_endpoints WHERE id = $1 AND user_id=$2;", [id, req.user.id]);
 
     if (result.rows.length === 0) {
       throw new AppError(404, "ENDPOINT_NOT_FOUND", "Endpoint not found");
@@ -118,17 +228,17 @@ app.get("/api/endpoints/:id", validateParams(idParamSchema), async (req, res, ne
   }
 });
 
-app.delete("/api/endpoints/:id", validateParams(idParamSchema), async (req, res, next)=>{
+app.delete("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), async (req, res, next)=>{
   try {
   const {id}= req.params;
-  const result= await query("DELETE FROM webhook_endpoints WHERE id = $1 RETURNING id;", [id]);
+  const result= await query("DELETE FROM webhook_endpoints WHERE id = $1 AND user_id=$2 RETURNING id;", [id, req.user.id]);
 
   if(result.rowCount===0){
     throw new AppError(404, "ENDPOINT_NOT_FOUND", "Endpoint not found");
   }
 
   const deletedId = result.rows[0].id;
-  io.emit("endpoint:deleted", { id: deletedId });
+  io.to(getUserRoom(req.user.id)).emit("endpoint:deleted", { id: deletedId });
 
   return sendSuccess(res, 200, {"message": "Endpoint deleted"}, {deletedId});
   } catch (error) {
@@ -195,19 +305,19 @@ app.all("/webhook/:slug", async (req, res, next) => {
   }
 });
 
-app.get("/api/endpoints/:id/requests", validateParams(idParamSchema), async (req, res, next) => {
+app.get("/api/endpoints/:id/requests", requireAuth, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const {id}= req.params;
     const endpointResult = await query(
-      "SELECT id FROM webhook_endpoints WHERE id = $1",
-      [id]
+      "SELECT id FROM webhook_endpoints WHERE id = $1 AND user_id=$2",
+      [id, req.user.id]
     );
 
     if (endpointResult.rows.length === 0) {
       throw new AppError(404, "ENDPOINT_NOT_FOUND", "Endpoint not found");
     }
 
-    const data = await findRequests(req.query, id);
+    const data = await findRequests(req.query, id, req.user.id);
 
     return sendSuccess(
       res,
@@ -221,10 +331,9 @@ app.get("/api/endpoints/:id/requests", validateParams(idParamSchema), async (req
   }
 });
 
-app.get("/api/requests", async (req, res, next) => {
+app.get("/api/requests", requireAuth, async (req, res, next) => {
   try {
-    const data = await findRequests(req.query);
-
+    const data = await findRequests(req.query, null, req.user.id);
     return sendSuccess(
       res,
       200,
@@ -236,11 +345,14 @@ app.get("/api/requests", async (req, res, next) => {
   }
 });
 
-app.get("/api/requests/:id", validateParams(idParamSchema), async (req, res, next)=>{
+app.get("/api/requests/:id", requireAuth, validateParams(idParamSchema), async (req, res, next)=>{
   try {
     const {id} = req.params;
-    const sql="SELECT * FROM webhook_requests WHERE id = $1;";
-    const result= await query(sql,[id]);
+    const sql=`SELECT wr.*
+    FROM webhook_requests wr
+    JOIN webhook_endpoints we ON wr.endpoint_id = we.id
+    WHERE wr.id = $1 AND we.user_id = $2;`;
+    const result= await query(sql,[id, req.user.id]);
 
     if(result.rows.length===0){
       throw new AppError(404, "REQUEST_NOT_FOUND", "Request not found");
@@ -254,11 +366,14 @@ app.get("/api/requests/:id", validateParams(idParamSchema), async (req, res, nex
 });
 
 
-app.delete("/api/requests/:id", validateParams(idParamSchema), async (req, res, next)=>{
+app.delete("/api/requests/:id", requireAuth, validateParams(idParamSchema), async (req, res, next)=>{
   try {
     const {id} = req.params;
-    const sql="DELETE FROM webhook_requests WHERE id = $1 RETURNING id, endpoint_id;";
-    const result= await query(sql, [id]);
+    const sql=`DELETE FROM webhook_requests wr
+    USING webhook_endpoints we
+    WHERE wr.endpoint_id = we.id AND wr.id = $1 AND we.user_id = $2
+    RETURNING wr.id, wr.endpoint_id;`;
+    const result= await query(sql, [id, req.user.id]);
 
     if(result.rowCount===0){
       throw new AppError(404, "REQUEST_NOT_FOUND", "Request not found");
@@ -276,13 +391,14 @@ app.delete("/api/requests/:id", validateParams(idParamSchema), async (req, res, 
   }
 });
 
-app.post("/api/requests/:id/replay", validateParams(idParamSchema), validateBody(replayRequestSchema), async(req, res, next)=>{
+app.post("/api/requests/:id/replay", requireAuth, validateParams(idParamSchema), validateBody(replayRequestSchema), async(req, res, next)=>{
   try {
   const {id} = req.params;
   const{ destinationUrl} = req.body;
   const replay = await replayCapturedRequest(
     id,
     destinationUrl,
+    req.user.id,
     (createdReplay, endpointId) => {
       io.to(getEndpointRoom(endpointId)).emit("replay:created", createdReplay);
     }
@@ -293,11 +409,11 @@ app.post("/api/requests/:id/replay", validateParams(idParamSchema), validateBody
   }
 });
 
-app.get("/api/requests/:id/replays", validateParams(idParamSchema), async (req, res, next)=>{
+app.get("/api/requests/:id/replays", requireAuth, validateParams(idParamSchema), async (req, res, next)=>{
 
   try {
     const {id} = req.params;
-    const replays= await getReplaysByRequestId(id);
+    const replays= await getReplaysByRequestId(id, req.user.id);
     return sendSuccess(res, 200, { replays }, { count: replays.length });
   } catch (error) {
     next(error);
@@ -315,7 +431,7 @@ app.use(errorHandler);
 
 httpServer.listen(PORT, () => {
   console.log(`Server is running at http://localhost:${PORT}`);
-  startEndpointCleanupJob(5 * 1000, (deletedIds) => {
-    deletedIds.forEach((id) => io.emit("endpoint:deleted", { id }));
+  startEndpointCleanupJob(15 * 1000, (deletedRows) => {
+    deletedRows.forEach(({id, user_id}) => io.to(getUserRoom(user_id)).emit("endpoint:deleted", { id }));
   });
 });

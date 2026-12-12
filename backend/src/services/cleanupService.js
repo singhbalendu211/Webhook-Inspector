@@ -3,13 +3,13 @@ import { query } from "../db.js";
 export async function cleanupExpiredEndpoints(onDeleted) {
   try {
     const result = await query(
-      "DELETE FROM webhook_endpoints WHERE expires_at IS NOT NULL AND expires_at <= NOW() RETURNING id;"
+      "DELETE FROM webhook_endpoints WHERE expires_at IS NOT NULL AND expires_at <= NOW() RETURNING id, user_id;"
     );
 
     if (result.rowCount > 0) {
       console.log(`Cleaned up ${result.rowCount} expired endpoint(s).`);
       if (onDeleted) {
-        onDeleted(result.rows.map((row) => row.id));
+        onDeleted(result.rows);
       }
     }
   } catch (err) {

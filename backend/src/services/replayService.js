@@ -61,12 +61,16 @@ function prepareOutgoingRequest(original, safeUrl) {
 export async function replayCapturedRequest(
   requestId,
   destinationUrl,
+  userId,
   onReplayCreated
 ) {
   // 1. Retrieve the previously captured request
   const requestResult = await query(
-    "SELECT * FROM webhook_requests WHERE id = $1;",
-    [requestId]
+    `SELECT wr.*
+    FROM webhook_requests wr
+    JOIN webhook_endpoints we ON wr.endpoint_id = we.id
+    WHERE wr.id = $1 AND we.user_id = $2;`,
+    [requestId, userId]
   );
 
   if (requestResult.rows.length === 0) {
@@ -128,10 +132,13 @@ export async function replayCapturedRequest(
   return replay;
 }
 
-export async function getReplaysByRequestId(requestId) {
+export async function getReplaysByRequestId(requestId, userId) {
   const requestCheck = await query(
-    "SELECT id FROM webhook_requests WHERE id = $1;",
-    [requestId]
+    `SELECT wr.id
+    FROM webhook_requests wr
+    JOIN webhook_endpoints we ON wr.endpoint_id = we.id
+    WHERE wr.id = $1 AND we.user_id = $2;`,
+    [requestId, userId]
   );
 
   if (requestCheck.rows.length === 0) {

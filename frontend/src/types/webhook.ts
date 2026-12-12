@@ -70,3 +70,15 @@ export interface WebhookReplay {
   error_message: string | null;
   replayed_at: string;
 }
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  created_at: string;
+}
+
+export interface AuthResponseData {
+  user: User;
+  token: string;
+}

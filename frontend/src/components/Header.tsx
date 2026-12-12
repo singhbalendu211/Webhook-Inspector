@@ -1,10 +1,14 @@
+import type { User } from "../types/webhook";
+
 interface HeaderProps {
   title: string;
   subtitle?: string;
   isLive?: boolean;
+  user?: User | null;
+  onLogout?: () => void;
 }
 
-const Header = ({ title, subtitle, isLive = false }: HeaderProps) => {
+const Header = ({ title, subtitle, isLive = false, user, onLogout }: HeaderProps) => {
   return (
     <header className="app-header">
       <div className="header-brand">
@@ -28,10 +32,24 @@ const Header = ({ title, subtitle, isLive = false }: HeaderProps) => {
         </div>
       </div>
 
-      <div className={`header-status-pill ${isLive ? "live" : "offline"}`}>
-        <span className="header-logo-dot" aria-hidden="true" />
-        <span>{isLive ? "Live · Connected" : "Connecting..."}</span>
-      </div>
+           {user && (
+        <div className="header-actions">
+          <div className={`header-status-pill ${isLive ? "live" : "offline"}`}>
+            <span className="header-logo-dot" aria-hidden="true" />
+            <span>{isLive ? "Live · Connected" : "Connecting..."}</span>
+          </div>
+
+          <span className="header-user-badge" title={user.email}>
+            {user.name}
+          </span>
+
+          {onLogout && (
+            <button type="button" className="btn-logout" onClick={onLogout}>
+              Logout
+            </button>
+          )}
+        </div>
+      )}
     </header>
   );
 };
