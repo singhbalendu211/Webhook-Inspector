@@ -45,25 +45,34 @@ function App() {
     setUser(null);
   }
 
+  if (isCheckingAuth) {
+    return (
+      <div className="app-shell">
+        <div className="auth-loading">
+          <div className="state-box">Checking session...</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="app-shell app-shell-landing">
+        <AuthForm onAuthSuccess={handleAuthSuccess} />
+      </div>
+    );
+  }
+
   return (
     <div className="app-shell">
       <Header
         title="Webhook Inspector"
-        subtitle="Monitor, inspect, and debug your incoming webhooks in real time."
+        subtitle="Monitor, inspect, and replay your incoming webhooks in real time."
         isLive={isLive}
         user={user}
         onLogout={handleLogout}
       />
-
-      {isCheckingAuth ? (
-        <div className="auth-page">
-          <div className="state-box">Checking session...</div>
-        </div>
-      ) : user ? (
-        <Dashboard onSocketStatusChange={setIsLive} />
-      ) : (
-        <AuthForm onAuthSuccess={handleAuthSuccess} />
-      )}
+      <Dashboard onSocketStatusChange={setIsLive} />
     </div>
   );
 }

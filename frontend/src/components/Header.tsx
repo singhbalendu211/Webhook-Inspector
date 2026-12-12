@@ -14,16 +14,20 @@ const Header = ({ title, subtitle, isLive = false, user, onLogout }: HeaderProps
       <div className="header-brand">
         <div className="header-icon" aria-hidden="true">
           <svg
-            width="20"
-            height="20"
+            width="18"
+            height="18"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2.2"
+            strokeWidth="2"
             strokeLinecap="round"
             strokeLinejoin="round"
           >
-            <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" />
+            <circle cx="18" cy="5" r="3" />
+            <circle cx="6" cy="12" r="3" />
+            <circle cx="18" cy="19" r="3" />
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
           </svg>
         </div>
         <div>
@@ -32,7 +36,7 @@ const Header = ({ title, subtitle, isLive = false, user, onLogout }: HeaderProps
         </div>
       </div>
 
-           {user && (
+      {user && (
         <div className="header-actions">
           <div className={`header-status-pill ${isLive ? "live" : "offline"}`}>
             <span className="header-logo-dot" aria-hidden="true" />
@@ -45,7 +49,7 @@ const Header = ({ title, subtitle, isLive = false, user, onLogout }: HeaderProps
 
           {onLogout && (
             <button type="button" className="btn-logout" onClick={onLogout}>
-              Logout
+              Sign out
             </button>
           )}
         </div>

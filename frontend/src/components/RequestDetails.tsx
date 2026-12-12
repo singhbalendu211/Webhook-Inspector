@@ -152,7 +152,7 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
           <input
             type="text"
             className="form-input"
-            placeholder="https://httpbin.org/anything"
+            placeholder="https://api.yourapp.com/webhooks"
             value={destinationUrl}
             onChange={(e) => {
               setDestinationUrl(e.target.value);

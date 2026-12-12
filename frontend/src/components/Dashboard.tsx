@@ -310,7 +310,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
             <input
               type="text"
               className="form-input"
-              placeholder="Search body, query params, type..."
+              placeholder="Search payload, query, or type..."
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
             />

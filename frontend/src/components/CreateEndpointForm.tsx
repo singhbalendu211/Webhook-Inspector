@@ -28,7 +28,7 @@ const CreateEndpointForm = ({ onCreate }: CreateEndpointFormProps) => {
         <input
           type="text"
           value={name}
-          placeholder="New endpoint name..."
+          placeholder="e.g. Stripe Payments"
           onChange={(e) => {
             setName(e.target.value);
             if (error) setError("");
