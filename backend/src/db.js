@@ -1,24 +1,41 @@
-import pg from 'pg';
+import pg from "pg";
 const { Pool } = pg;
 
+const useSsl =
+  process.env.DB_SSL === "false"
+    ? false
+    : process.env.DB_SSL === "true" ||
+      Boolean(
+        process.env.DATABASE_URL &&
+          !process.env.DATABASE_URL.includes("localhost") &&
+          !process.env.DATABASE_URL.includes("127.0.0.1")
+      );
 
-const pool = new Pool({
-  user: process.env.DB_USER,
-  host: process.env.DB_HOST,
-  database: process.env.DB_NAME,
-  password: process.env.DB_PASSWORD,
-  port: Number(process.env.DB_PORT) || 5432,
-  max: 10,
-  idleTimeoutMillis: 30000,
-});
+const pool = process.env.DATABASE_URL
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: useSsl ? { rejectUnauthorized: false } : false,
+      max: 10,
+      idleTimeoutMillis: 30000,
+    })
+  : new Pool({
+      user: process.env.DB_USER,
+      host: process.env.DB_HOST,
+      database: process.env.DB_NAME,
+      password: process.env.DB_PASSWORD,
+      port: Number(process.env.DB_PORT) || 5432,
+      ssl: process.env.DB_SSL === "true" ? { rejectUnauthorized: false } : false,
+      max: 10,
+      idleTimeoutMillis: 30000,
+    });
 
-pool.on("connect", ()=>{
-    console.log("Connected to PostgreSQL Database.");
+pool.on("connect", () => {
+  console.log("Connected to PostgreSQL Database.");
 });
 
 pool.on("error", (err) => {
   console.error("Unexpected PostgreSQL pool error:", err.message);
 });
 
-export const query= (text, params)=>pool.query(text, params);
+export const query = (text, params) => pool.query(text, params);
 export const closePool = () => pool.end();

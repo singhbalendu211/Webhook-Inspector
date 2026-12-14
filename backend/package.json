@@ -6,7 +6,7 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "start": "node --env-file=.env ./src/server.js",
+    "start": "node --env-file-if-exists=.env ./src/server.js",
     "dev": "nodemon --env-file=.env ./src/server.js"
   },
   "keywords": [],
