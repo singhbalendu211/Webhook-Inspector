@@ -28,6 +28,7 @@ import jwt from "jsonwebtoken";
 
 
 const app = express();
+app.set("trust proxy", 1);
 const httpServer = http.createServer(app);
 const io = new Server(httpServer, {
   cors: {
