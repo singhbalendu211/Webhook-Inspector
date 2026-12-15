@@ -1,3 +1,13 @@
+/**
+ * ============================================================================
+ * REQUEST INSPECTOR & REPLAY PANEL (frontend/src/components/RequestDetails.tsx)
+ * ============================================================================
+ * Displays the selected webhook's query params, headers, and JSON body, plus:
+ *   - A Replay form to resend the captured request to any safe public URL
+ *   - Live replay history updated via both HTTP POST response AND Socket.IO
+ *     (using ID deduplication so a fast WebSocket event never causes duplicates!)
+ */
+
 import { useEffect, useState, type FormEvent } from "react";
 import type { CapturedRequest, WebhookReplay } from "../types/webhook";
 import { getMethodBadgeClass } from "../utils/httpMethod";
@@ -18,12 +28,14 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
   const [replays, setReplays] = useState<WebhookReplay[]>([]);
   const [isLoadingReplays, setIsLoadingReplays] = useState(false);
 
+  // Auto-hide toast notifications after 4 seconds (and cancel old timer if a new toast appears).
   useEffect(() => {
   if (!toast) return;
   const timer = setTimeout(() => setToast(null), 4000);
   return () => clearTimeout(timer);
   }, [toast]);
 
+  // Whenever the user clicks a different captured request, load its past replay history.
   useEffect(()=>{
     
       setReplayError(null);
@@ -47,10 +59,12 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
     loadReplays();
   }, [request?.id])
 
+  // Real-time Socket listener: updates Replay History live even if another browser tab triggers a replay.
   useEffect(() => {
     if (!request?.id) return;
 
     const handleReplayCreated = (newReplay: WebhookReplay) => {
+      // Only add it if this replay belongs to the request currently open in the inspector.
       if (newReplay.request_id !== request.id) return;
 
       setReplays((prev) => {
@@ -80,7 +94,11 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
     try{
       const newReplay = await replayRequest(requestId, trimmed);
       setReplays((prev) =>
-        // Deduplicate in case the Socket "replay:created" event arrives before this HTTP 201 resolves.
+        // RACE-CONDITION DEDUPLICATION:
+        // Clicking "Replay Request" triggers TWO deliveries of `newReplay`:
+        //   1. Backend emits Socket "replay:created" BEFORE sending this HTTP 201 response!
+        //   2. This `await replayRequest(...)` resolves with the exact same `newReplay`.
+        // Checking `prev.some(r => r.id === newReplay.id)` ensures clicking once shows 1 row, not 2!
         prev.some((r) => r.id === newReplay.id) ? prev : [newReplay, ...prev]
       );
 

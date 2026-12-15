@@ -1,3 +1,16 @@
+/**
+ * ============================================================================
+ * MAIN DASHBOARD WORKSPACE (frontend/src/components/Dashboard.tsx)
+ * ============================================================================
+ * THIS IS THE HEART OF THE FRONTEND UI. Key React concepts used here:
+ *   1. Storing only `selectedEndpointId` (instead of the whole endpoint object)
+ *      and computing `selectedEndpoint` from `endpoints.find(...)` so our state
+ *      never goes stale when the endpoints array updates.
+ *   2. Debouncing search input (waiting 300ms after typing stops) to avoid spamming
+ *      the backend API on every single keystroke.
+ *   3. Managing Socket.IO connection, room join/leave, and live event deduplication.
+ */
+
 import { useEffect, useRef, useState } from "react";
 import type { CapturedRequest, Endpoint } from "../types/webhook";
 import { getMethodBadgeClass } from "../utils/httpMethod";
@@ -12,7 +25,8 @@ interface DashboardProps {
   onSocketStatusChange?: (connected: boolean) => void;
 }
 
-//checks if a request matches the current filters (method and search)
+// Checks if a newly arrived live Socket.IO webhook matches the user's currently selected
+// method dropdown and search box — otherwise a filtered view would show unrelated requests!
 function matchesActiveFilters(
   req: CapturedRequest,
   methodFilter: string,
@@ -42,13 +56,16 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [isEndpointsLoading, setIsEndpointsLoading] = useState(true);
   const [endpointsError, setEndpointsError] = useState<string | null>(null);
+  // Store the ID, NOT the whole object! Then derive the latest object below.
   const [selectedEndpointId, setSelectedEndpointId] = useState<string | null>(null);
 
   const [requests, setRequests] = useState<CapturedRequest[]>([]);
   const [isRequestsLoading, setIsRequestsLoading] = useState(false);
   const [requestsError, setRequestsError] = useState<string | null>(null);
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  // Tracks freshly arrived request IDs for ~1.8s so CSS can flash a green highlight animation.
   const [newRequestIds, setNewRequestIds] = useState<string[]>([]);
+  // `useRef` stores timer IDs without triggering re-renders so we can cancel them on unmount.
   const highlightTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
   const [actionError, setActionError] = useState<string | null>(null);
@@ -59,6 +76,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   
 
+  // Derived state ("single source of truth"): automatically becomes `null` if deleted from `endpoints`.
   const selectedEndpoint =
     endpoints.find((ep) => ep.id === selectedEndpointId) || null;
   const selectedRequest =
@@ -109,6 +127,10 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
   }, [selectedEndpointId, methodFilter, debouncedSearch, sortOrder]);
   
 
+  // SEARCH DEBOUNCE EXAMPLE:
+  // If user types "stripe" quickly (s -> st -> str -> stri -> strip -> stripe),
+  // we don't want 6 separate API calls! Each keystroke clears the previous 300ms timer,
+  // so `debouncedSearch` updates ONLY once after the user pauses typing for 300ms.
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedSearch(searchInput.trim());
@@ -125,6 +147,8 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     };
   }, []);
 
+  // Open the authenticated Socket.IO connection once when Dashboard mounts,
+  // and cleanly disconnect if the user logs out / Dashboard unmounts.
   useEffect(()=>{
      const onConnect = () => {
        console.log("connect", socket.id);
@@ -155,7 +179,10 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
 
   }, [onSocketStatusChange]);
 
-  // Keep room membership separate from filter effects so typing in search doesn't leave/rejoin rooms.
+  // ROOM MEMBERSHIP EFFECT:
+  // Keep room join/leave SEPARATE from search/method filter effects so typing in search
+  // doesn't unnecessarily leave and rejoin the Socket.IO room!
+  // Also listen to "connect" so if Wi-Fi drops and Socket.IO reconnects, it automatically re-joins the room.
   useEffect(()=>{
     if(!selectedEndpointId) return;
 
@@ -171,10 +198,13 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     };
   }, [selectedEndpointId]);
 
+  // Listen for account-wide endpoint events (e.g., created in another tab, or deleted by 15s cleanup job).
   useEffect(() => {
     const handleEndpointCreated = (created: Endpoint) => {
       setEndpoints((prev) =>
-        // Deduplicate against handleCreateEndpoint's optimistic HTTP 201 update.
+        // WHY DEDUPLICATE (`prev.some(...)`):
+        // When you click "+ Create", BOTH the HTTP POST response AND the Socket "endpoint:created"
+        // event deliver the same endpoint. Checking `ep.id === created.id` prevents showing duplicates!
         prev.some((ep) => ep.id === created.id) ? prev : [created, ...prev]
       );
     };
@@ -193,10 +223,12 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     };
   }, []);
 
+  // Listen for live incoming/deleted webhook requests on the currently selected endpoint.
   useEffect(() => {
     if (!selectedEndpointId) return;
 
     const handleRequestCaptured = (newRequest: CapturedRequest) => {
+      // Ignore if an event from an old room arrived right as the user switched endpoints.
       if (newRequest.endpoint_id && newRequest.endpoint_id !== selectedEndpointId) {
         return;
       }
@@ -207,6 +239,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
 
       setRequests((prev) => {
         if (prev.some((req) => req.id === newRequest.id)) return prev;
+        // Respect active sort order: "desc" (Newest First) prepends to top, "asc" appends to bottom.
         return sortOrder === "desc" ? [newRequest, ...prev] : [...prev, newRequest];
       });
 

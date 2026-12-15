@@ -1,13 +1,35 @@
+/**
+ * ============================================================================
+ * REPLAY SERVICE (services/replayService.js)
+ * ============================================================================
+ * WHAT THIS FILE DOES:
+ * Suppose Server A (Stripe) sent us a webhook while Server C (your own backend)
+ * was crashed or offline. We already saved that webhook in PostgreSQL.
+ *
+ * When Server C comes back online, the user clicks "Replay Request" in the UI.
+ * This service:
+ *   1. Loads the saved request from PostgreSQL (only if the logged-in user owns it).
+ *   2. Calls `ssrfGuard` to make sure the destination URL is a safe public server.
+ *   3. Strips dangerous/redacted headers & attaches saved query params/body.
+ *   4. Fires a real HTTP/HTTPS request with strict memory & timeout limits.
+ *   5. Saves the replay attempt (200 OK or timeout/error) into `webhook_replays`
+ *      and emits a Socket.IO update to the dashboard.
+ */
+
 import http from "node:http";
 import https from "node:https";
 import { query } from "../db.js";
 import { AppError } from "../utils/AppError.js";
 import { assertSafeDestinationUrl } from "../utils/ssrfGuard.js";
 
+// Safety caps so a malicious destination server can't hang our server forever
+// or send a 5GB response that crashes our Node.js RAM (OOM = Out Of Memory).
 const MAX_RESPONSE_BYTES = 10 * 1024; // Cap captured response at 10KB to prevent OOM
-const REPLAY_TIMEOUT_MS = 5000;
+const REPLAY_TIMEOUT_MS = 5000;       // Abort if target doesn't respond within 5 seconds
 
-// Headers that belong ONLY to the original network hop (must be stripped)
+// Hop-by-hop HTTP headers belong strictly to the ORIGINAL connection between
+// Stripe -> Webhook Inspector. If we kept old "host" or "content-length", the
+// NEW destination server would reject or misread our outgoing replay request!
 const BLOCKED_HEADERS = new Set([
   "host",
   "content-length",
@@ -17,25 +39,33 @@ const BLOCKED_HEADERS = new Set([
   "accept-encoding",
 ]);
 
+/**
+ * Cleans saved headers before forwarding them to the replay destination.
+ * Also skips any header whose value was replaced with "[REDACTED]" earlier.
+ */
 function buildForwardHeaders(savedHeaders = {}) {
   const clean = {};
 
   for (const [key, value] of Object.entries(savedHeaders)) {
     const lower = key.toLowerCase();
     if (BLOCKED_HEADERS.has(lower)) continue; // skip blocked transport headers
-    if (value === "[REDACTED]") continue;     // skip redacted secrets
+    if (value === "[REDACTED]") continue;     // skip redacted secrets (don't leak dummy string)
     clean[lower] = String(value);
   }
 
-  // Stamp a helpful trace header so the target knows this was replayed
+  // Stamp a helpful trace header so the destination server can tell this was a replay.
   clean["x-replayed-by"] = "webhook-engine";
   return clean;
 }
 
+/**
+ * Rebuilds the full outgoing HTTP request (URL + query params + headers + body)
+ * from the database row saved earlier.
+ */
 function prepareOutgoingRequest(original, safeUrl) {
   const urlObj = new URL(safeUrl);
 
-  // Re-attach non-redacted saved query parameters (e.g. ?ping=1)
+  // Re-attach non-redacted saved query parameters (e.g. ?event=paid) onto the target URL.
   if (original.query_params && typeof original.query_params === "object") {
     for (const [key, val] of Object.entries(original.query_params)) {
       if (val === "[REDACTED]") continue;
@@ -53,7 +83,7 @@ function prepareOutgoingRequest(original, safeUrl) {
 
   const headers = buildForwardHeaders(original.headers);
 
-  // HTTP spec: GET and HEAD requests cannot carry a body
+  // By HTTP rules, GET and HEAD requests should not carry a request body.
   let body = null;
   const hasBody = original.body !== null && original.body !== undefined;
   if (original.method !== "GET" && original.method !== "HEAD" && hasBody) {
@@ -72,8 +102,15 @@ function prepareOutgoingRequest(original, safeUrl) {
 }
 
 /**
- * Sends an outbound HTTP/HTTPS request without auto-following redirects, pinning
- * the already-validated DNS IP and destroying the stream after MAX_RESPONSE_BYTES.
+ * Sends an outbound HTTP/HTTPS request WITHOUT using `fetch()`.
+ *
+ * WHY `node:http` / `node:https` INSTEAD OF `fetch()`?
+ * 1. `fetch()` automatically follows 301/302 redirects — an attacker could point us
+ *    to `https://good.com` which returns `302 -> http://127.0.0.1/secret`, bypassing SSRF!
+ *    Low-level `http.request()` does NOT follow redirects automatically.
+ * 2. `http.request()` lets us pass a custom `lookup` function so Node connects directly
+ *    to `pinnedAddress` (already verified by `ssrfGuard`) instead of doing a second DNS query.
+ * 3. Streaming chunks lets us cut off the download immediately after 10KB.
  */
 function sendPinnedHttpRequest({
   targetUrl,
@@ -86,6 +123,7 @@ function sendPinnedHttpRequest({
   return new Promise((resolve, reject) => {
     const urlObj = new URL(targetUrl);
     const transport = urlObj.protocol === "https:" ? https : http;
+    // `settled` ensures we never call resolve() or reject() twice (Promises only settle once).
     let settled = false;
 
     const finishResolve = (result) => {
@@ -107,8 +145,8 @@ function sendPinnedHttpRequest({
         headers,
         signal: AbortSignal.timeout(REPLAY_TIMEOUT_MS),
         lookup: (_hostname, opts, cb) => {
-          // Pin to the exact IP validated by assertSafeDestinationUrl (prevents DNS rebinding).
-          // Handle opts.all for Node 20+ Happy Eyeballs (autoSelectFamily) compatibility.
+          // Force Node to connect to our pinned, SSRF-verified IP address.
+          // Handle `opts.all` so Node 20+'s Happy Eyeballs (`autoSelectFamily`) works smoothly.
           if (opts && opts.all) {
             return cb(null, [{ address: pinnedAddress, family: pinnedFamily }]);
           }
@@ -127,7 +165,7 @@ function sendPinnedHttpRequest({
           }
 
           if (totalBytes >= MAX_RESPONSE_BYTES) {
-            // Abort early so a multi-MB/GB response stream cannot exhaust server RAM.
+            // Stop reading immediately once we've captured 10KB (triggers "close", not "end").
             res.destroy();
           }
         });
@@ -139,6 +177,7 @@ function sendPinnedHttpRequest({
           });
         });
 
+        // When `res.destroy()` aborts at 10KB, Node emits "close" instead of "end".
         res.on("close", () => {
           finishResolve({
             status: res.statusCode ?? 0,

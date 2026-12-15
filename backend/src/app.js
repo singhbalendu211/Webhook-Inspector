@@ -28,8 +28,14 @@ import jwt from "jsonwebtoken";
 
 
 const app = express();
-// Trust one reverse-proxy hop (Nginx / Render) so express-rate-limit uses the real client IP.
+// WHY "trust proxy = 1":
+// In production (Render / Nginx), our Express app sits BEHIND a reverse proxy.
+// Without `trust proxy = 1`, Express thinks every single user shares the proxy's IP!
+// Enabling it tells Express to read the real user IP from `X-Forwarded-For` so rate limiting works per user.
 app.set("trust proxy", 1);
+
+// Wrap Express inside a Node HTTP server so BOTH normal HTTP APIs AND real-time Socket.IO
+// WebSockets share the exact same port (e.g., 5000).
 const httpServer = http.createServer(app);
 const io = new Server(httpServer, {
   cors: {
@@ -38,10 +44,14 @@ const io = new Server(httpServer, {
   },
 });
 
+// Socket.IO "Rooms" act like private chat channels so events only go to the right listener:
+//   - "user:<id>"     -> receives account-wide events (endpoint created/deleted/expired)
+//   - "endpoint:<id>" -> receives webhook events ONLY while the user is viewing that endpoint
 const getEndpointRoom = (endpointId) => `endpoint:${endpointId}`;
 const getUserRoom = (userId) => `user:${userId}`;
 
-// Authenticate Socket.IO handshakes so unauthenticated clients cannot join user or endpoint rooms.
+// Socket.IO Handshake Middleware: runs ONCE before a browser's WebSocket is allowed to connect.
+// Rejects anyone without a valid JWT so strangers cannot eavesdrop on other users' webhooks.
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
   if (!token) {
@@ -58,10 +68,15 @@ io.use((socket, next) => {
 });
 
 io.on("connection", (socket) => {
-    socket.join(getUserRoom(socket.user.id));
-    socket.on("join:endpoint", async (endpointId) => {
+  // Automatically put this socket into its owner's private room ("user:123").
+  socket.join(getUserRoom(socket.user.id));
+
+  // When the user clicks an endpoint in the UI, the frontend emits "join:endpoint".
+  socket.on("join:endpoint", async (endpointId) => {
     if (typeof endpointId !== "string" || !endpointId.trim()) return;
     try {
+      // Security check (IDOR protection): confirm this user actually OWNS the endpoint
+      // before letting their WebSocket join its live room!
       const check = await query(
       "SELECT id FROM webhook_endpoints WHERE id = $1 AND user_id = $2;",
       [endpointId, socket.user.id]
@@ -78,6 +93,8 @@ io.on("connection", (socket) => {
     }
   });
 
+  // When the user switches to a different endpoint, leave the old room so they don't keep
+  // receiving events from the old endpoint.
   socket.on("leave:endpoint", (endpointId) => {
     if (typeof endpointId !== "string" || !endpointId.trim()) return;
     const room = getEndpointRoom(endpointId);
@@ -255,8 +272,13 @@ app.delete("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), asy
   }
 });
 
-// Intentionally public (no JWT) so external providers like Stripe/GitHub can deliver webhooks;
-// access relies on 96-bit random slugs, rate limits, and optional TTL expiry.
+// ============================================================================
+// PUBLIC WEBHOOK INGESTION ROUTE (`app.all` catches GET, POST, PUT, DELETE...)
+// ============================================================================
+// WHY NO `requireAuth` HERE:
+// External apps like Stripe, GitHub, or Postman don't have your user JWT login!
+// They just POST webhooks to `https://our-server.com/webhook/wh_abc123...`.
+// Security here relies on unguessable 96-bit random slugs, rate limiting, and TTL expiry.
 app.all("/webhook/:slug", async (req, res, next) => {
   try {
     const { slug } = req.params;
@@ -269,19 +291,20 @@ app.all("/webhook/:slug", async (req, res, next) => {
       throw new AppError(404, "ENDPOINT_NOT_FOUND", "Webhook endpoint not found");
     }
 
+    // Check TTL expiration: HTTP 410 Gone means "this temporary URL existed, but expired".
     const { id: endpointId, expires_at: expiresAt } = endpointResult.rows[0];
     if (expiresAt && new Date(expiresAt) <= new Date()) {
       throw new AppError(410, "ENDPOINT_EXPIRED", "This temporary webhook endpoint has expired");
     }
 
-    // 2. Prepare metadata
+    // 2. Scrub any secrets (Authorization header, passwords, API keys) BEFORE saving!
     const method = req.method;
     const sanitizedHeaders = sanitizeHeaders(req.headers);
     const queryParams = sanitizePayload(req.query ?? {});
     const body = sanitizePayload(req.body ?? null);
     const contentType = req.headers["content-type"] || "none";
 
-    // 3. Insert into webhook_requests
+    // 3. Insert into webhook_requests (`RETURNING` gives us the generated id & timestamp in 1 query)
     const insertSql = `
       INSERT INTO webhook_requests 
         (endpoint_id, method, headers, query_params, body, content_type)
@@ -301,9 +324,10 @@ app.all("/webhook/:slug", async (req, res, next) => {
 
     const result = await query(insertSql, values);
     const capturedRequest = result.rows[0];
+    // Push the newly saved webhook over WebSockets ONLY to clients watching this endpoint room.
     io.to(getEndpointRoom(endpointId)).emit("request:captured", capturedRequest);
 
-    // 4. Return 200 OK to the webhook sender
+    // 4. Return 200 OK quickly so the external provider (Stripe/GitHub) knows delivery succeeded
     return sendSuccess(res, 200, {
         requestId: capturedRequest.id,
         receivedAt: capturedRequest.received_at
@@ -380,6 +404,9 @@ app.get("/api/requests/:id", requireAuth, validateParams(idParamSchema), async (
 app.delete("/api/requests/:id", requireAuth, validateParams(idParamSchema), async (req, res, next)=>{
   try {
     const {id} = req.params;
+    // PostgreSQL `DELETE ... USING` lets us JOIN another table inside a DELETE statement.
+    // `webhook_requests` doesn't have a `user_id` column directly, so we join `webhook_endpoints`
+    // to verify `we.user_id = $2` in ONE atomic database query (prevents deleting another user's request!).
     const sql=`DELETE FROM webhook_requests wr
     USING webhook_endpoints we
     WHERE wr.endpoint_id = we.id AND wr.id = $1 AND we.user_id = $2
@@ -406,6 +433,8 @@ app.post("/api/requests/:id/replay", requireAuth, replayLimiter, validateParams(
   try {
   const {id} = req.params;
   const{ destinationUrl} = req.body;
+  // Pass a callback function as the 4th argument instead of importing `io` inside `replayService.js`.
+  // That keeps `replayService.js` decoupled from Socket.IO and much easier to unit-test!
   const replay = await replayCapturedRequest(
     id,
     destinationUrl,

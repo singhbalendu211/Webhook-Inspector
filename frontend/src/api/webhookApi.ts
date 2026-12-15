@@ -1,8 +1,22 @@
+/**
+ * ============================================================================
+ * FRONTEND API CLIENT (frontend/src/api/webhookApi.ts)
+ * ============================================================================
+ * WHY THIS FILE EXISTS:
+ * Instead of repeating `fetch(...)`, headers, JWT tokens, and error checking
+ * inside every React component, we keep ONE central API helper (`requestJson`).
+ * Every backend request flows through here!
+ */
+
 import type { ApiResponse, CapturedRequest, Endpoint, PaginationMeta, RequestQueryParams, WebhookReplay, AuthResponseData, User } from "../types/webhook";
+
+// Empty string "" in local dev uses Vite's proxy (vite.config.ts forwards `/api` -> `localhost:5000`).
+// In production (Vercel), VITE_API_BASE_URL is set to the Render server URL (e.g. https://...onrender.com).
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
 
 const TOKEN_STORAGE_KEY = "webhook_engine_token";
 
+// Save/read/remove the JWT in the browser's localStorage so refreshes don't log the user out.
 export function getAuthToken(): string | null {
   return localStorage.getItem(TOKEN_STORAGE_KEY);
 }
@@ -15,6 +29,13 @@ export function clearAuthToken(): void {
   localStorage.removeItem(TOKEN_STORAGE_KEY);
 }
 
+/**
+ * Generic wrapper around browser `fetch()` (`<T>` = TypeScript generic for the expected response type).
+ *
+ * Notice the subtle `{ ...options }` ordering below!
+ * Wait: `headers` sits BEFORE `...options`, so if a caller passes `options.body` or `options.method`,
+ * those work smoothly while `Authorization: Bearer <token>` is automatically injected on every call.
+ */
 async function requestJson<T>(
   url: string,
   options?: RequestInit
@@ -24,6 +45,7 @@ async function requestJson<T>(
   const res = await fetch(`${API_BASE_URL}${url}`, {
     headers: {
       "Content-Type": "application/json",
+      // Spread conditionally: only add the Authorization header when a JWT token actually exists.
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options?.headers || {}),
     },
@@ -31,6 +53,7 @@ async function requestJson<T>(
   });
 
 const json = (await res.json()) as ApiResponse<T>;
+// Check BOTH HTTP status (!res.ok, e.g. 401/404/500) AND our API envelope's `success` flag.
 if (!res.ok || !json.success){
   throw new Error(!json.success ? json.error.message : "Request failed");
 }
