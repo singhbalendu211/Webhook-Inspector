@@ -23,6 +23,7 @@ const SENSITIVE_BODY_KEYS = new Set([
   "cvv",
 ]);
 
+// Skip prototype-mutating keys when copying untrusted req.body / req.query objects.
 const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 export function sanitizeHeaders(headers = {}) {

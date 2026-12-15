@@ -1,51 +1,99 @@
+<div align="center">
+
 # Webhook Inspector
 
-A self-hosted webhook debugging and replay platform built with **Node.js, Express 5, PostgreSQL, Socket.IO, React, and TypeScript**. Generate isolated webhook URLs, inspect sanitized headers/query parameters/payloads in real time, and safely replay captured requests to external destinations.
+**Self-hosted HTTP webhook capture, real-time inspector, and SSRF-safe replay platform.**
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Vercel-0f766e?style=for-the-badge)](https://webhook-inspector-psi.vercel.app)
+[![Backend API](https://img.shields.io/badge/API-Render-18181b?style=for-the-badge)](https://webhook-inspector-ioxq.onrender.com)
+[![Node.js](https://img.shields.io/badge/Node.js-24-339933?style=flat-square&logo=nodedotjs&logoColor=white)](backend/package.json)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql&logoColor=white)](backend/db/init.sql)
+[![React + TypeScript](https://img.shields.io/badge/React%2019-TypeScript-0284c7?style=flat-square&logo=react&logoColor=white)](frontend/package.json)
+[![Socket.IO](https://img.shields.io/badge/Realtime-Socket.IO-010101?style=flat-square&logo=socketdotio&logoColor=white)](backend/src/app.js)
+[![Vitest](https://img.shields.io/badge/Tests-20%20Passing-16a34a?style=flat-square&logo=vitest&logoColor=white)](backend/tests)
+
+[Live Demo](https://webhook-inspector-psi.vercel.app) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Database Schema](#database-schema) · [API Reference](#api-reference) · [Quick Start](#quick-start)
+
+</div>
 
 ---
 
-## Features
-
-- **Dynamic & Temporary Endpoints:** Generate 96-bit random `/webhook/wh_...` URLs with optional TTL expiration (`expiresInMinutes`, `410 Gone` rejection, and automatic background cleanup).
-- **Real-Time Inspector (`Socket.IO`):** Authenticated user and endpoint rooms stream captured requests, endpoint changes, and replay results live into the 3-pane React UI without refreshing.
-- **Query, Filter & Pagination:** Filter captured requests by HTTP method, search across body/query/content-type, sort oldest/newest first, and paginate results.
-- **SSRF-Safe Request Replay:** Re-send captured requests to external targets with latency tracking (`duration_ms`), response capture, and PostgreSQL replay history.
-- **Security Hardening:** `JWT` + `bcryptjs` authentication, per-user ownership isolation across REST and WebSocket rooms, recursive secret redaction (`headers`, `query_params`, and nested JSON bodies), `helmet`, tiered `express-rate-limit` rules, `1MB` payload limits, and DNS-pinning SSRF protection.
-- **Containerized Stack:** Multi-stage React + Nginx frontend, Express API, and PostgreSQL with persistent volumes via Compose (works with both Docker and Podman).
+> [!NOTE]
+> **Live Deployment:** Open [webhook-inspector-psi.vercel.app](https://webhook-inspector-psi.vercel.app) to create an account, generate a webhook endpoint, and send test traffic to `https://webhook-inspector-ioxq.onrender.com/webhook/<your-slug>`.
+> *(Hosted on Render’s free tier — the first request after 15 minutes of inactivity takes ~45s to wake the backend.)*
 
 ---
 
 ## Screenshots
 
-![Landing Page](docs/screenshots/landing.png)
+| Landing & Authentication | Real-Time 3-Pane Inspector |
+| :---: | :---: |
+| ![Landing Page](docs/screenshots/landing.png) | ![Dashboard Inspector](docs/screenshots/dashboard.png) |
 
-![Dashboard Inspector](docs/screenshots/dashboard.png)
+---
+
+## Key Capabilities
+
+- **Dynamic & Temporary Endpoints** — Generate 96-bit random `/webhook/wh_...` URLs with optional TTL expiration (`expiresInMinutes`), `410 Gone` rejection after expiry, and automatic background cleanup.
+- **Real-Time Streaming (`Socket.IO`)** — Authenticated user and endpoint rooms stream captured requests, endpoint changes, and replay outcomes live without page refreshes.
+- **Search, Filter & Pagination** — Filter deliveries by HTTP method, search across JSON bodies/query strings/content types, sort newest or oldest first, and paginate efficiently.
+- **SSRF-Safe Request Replay** — Re-send any captured webhook to external destinations with latency tracking (`duration_ms`), capped response capture, and persistent replay history.
+- **Defense-in-Depth Security** — `JWT` + `bcryptjs` authentication, per-user ownership isolation across REST and Socket.IO rooms, recursive header/query/payload redaction, `helmet`, tiered `express-rate-limit` rules, `1MB` payload limits, and DNS-pinning SSRF protection.
+- **Containerized Full Stack** — Multi-stage React + Nginx frontend, Express API, and PostgreSQL with persistent volumes via Compose (`docker` or `podman`).
 
 ---
 
 ## Architecture
 
+```mermaid
+flowchart LR
+    Sender["External Provider\n(Stripe / GitHub / Postman)"] -->|"ALL /webhook/:slug"| API
+    UI["React 19 + TS UI\n(Vercel / Nginx)"] <-->|"REST + JWT\n& Socket.IO Rooms"| API
+
+    subgraph Backend["Express 5 API Server (Render / Container)"]
+        API["Helmet · CORS · Rate Limiters\nZod Validation · Secret Redaction"]
+        Socket["Socket.IO Server\n(JWT Handshake + Room Auth)"]
+        Replay["Replay Engine\n(SSRF Guard + DNS Pinning)"]
+    end
+
+    API --> DB[("PostgreSQL 16\n(Neon / Volume)")]
+    API --> Socket
+    API --> Replay
+    Replay --> DB
+    Replay -->|"5s Timeout · 10KB Cap\nManual Redirects"| Target["Destination Server"]
+```
+
+---
+
+## Project Structure
+
 ```text
-  External Provider (Stripe / GitHub / Postman)
-        │
-        ▼  HTTP ALL /webhook/:slug
-┌──────────────────────────────────────────────────────────┐
-│  Express 5 Backend (backend/src/app.js)                  │
-│  ├─ Helmet + CORS + Tiered Rate Limiters                 │
-│  ├─ Zod Request Validation + JWT Auth Middleware         │
-│  ├─ Secret Redaction (headers, query_params, body)       │
-│  ├─ Socket.IO Server (JWT handshake + user/endpoint room)│
-│  └─ Replay Service ──▶ SSRF Guard (DNS pin, 5s, 10KB cap)│
-└───────────────┬───────────────────────────────┬──────────┘
-                │                               │
-                ▼                               ▼ Socket.IO + REST
-┌───────────────────────────┐     ┌────────────────────────┐
-│  PostgreSQL 16            │     │  React 19 + TS UI      │
-│  - users                  │     │  (Nginx proxy in prod) │
-│  - webhook_endpoints      │     │  - Auth / Landing      │
-│  - webhook_requests       │     │  - 3-Pane Inspector    │
-│  - webhook_replays        │     │  - Live Replay History │
-└───────────────────────────┘     └────────────────────────┘
+webhook-engine/
+├── backend/
+│   ├── db/init.sql                  # PostgreSQL schema & indexes
+│   ├── src/
+│   │   ├── middleware/              # JWT auth, Zod validation, rate limiters, error handler
+│   │   ├── schemas/                 # Zod schemas (auth, endpoints, query, replay)
+│   │   ├── services/                # Request search/pagination, SSRF-safe replay, TTL cleanup
+│   │   ├── utils/                   # SSRF guard, secret sanitizer, slug generator, AppError
+│   │   ├── app.js                   # Express app + Socket.IO setup (importable for Supertest)
+│   │   ├── db.js                    # pg Pool (supports local DB_* & cloud DATABASE_URL + SSL)
+│   │   └── server.js                # HTTP server entrypoint + cleanup scheduler
+│   ├── tests/
+│   │   ├── unit/                    # Pure unit tests (slugs, redaction, SSRF)
+│   │   └── integration/             # Supertest mocked API + real PostgreSQL persistence tests
+│   └── Dockerfile
+├── frontend/
+│   ├── src/
+│   │   ├── api/                     # Typed fetch client with Bearer token injection
+│   │   ├── components/              # Landing/Auth, Header, Dashboard, Lists, Request Inspector
+│   │   ├── lib/                     # Authenticated Socket.IO client
+│   │   ├── types/                   # Shared TypeScript API & domain interfaces
+│   │   └── utils/                   # IST datetime formatting & method badge helpers
+│   ├── nginx.conf                   # Production reverse proxy (/api, /webhook, /socket.io)
+│   └── Dockerfile                   # Multi-stage Node -> Nginx build
+├── docs/screenshots/                # README preview images
+└── docker-compose.yaml              # Full-stack Compose setup (db + backend + frontend)
 ```
 
 ---
@@ -54,92 +102,142 @@ A self-hosted webhook debugging and replay platform built with **Node.js, Expres
 
 Defined in [`backend/db/init.sql`](backend/db/init.sql) with `ON DELETE CASCADE` foreign keys:
 
-| Table | Purpose | Key Columns |
-| :--- | :--- | :--- |
-| `users` | Registered accounts | `id (UUID PK)`, `name`, `email (UNIQUE)`, `password_hash`, `created_at` |
-| `webhook_endpoints` | Generated endpoints per user | `id (UUID PK)`, `user_id (FK -> users)`, `slug (UNIQUE)`, `name`, `created_at`, `expires_at` |
-| `webhook_requests` | Captured HTTP deliveries | `id (UUID PK)`, `endpoint_id (FK -> webhook_endpoints)`, `method`, `headers (JSONB)`, `query_params (JSONB)`, `body (JSONB)`, `content_type`, `received_at` |
-| `webhook_replays` | Outbound replay attempts & responses | `id (UUID PK)`, `request_id (FK -> webhook_requests)`, `destination_url`, `status`, `response_status`, `response_body`, `duration_ms`, `error_message`, `replayed_at` |
+```mermaid
+erDiagram
+    USERS ||--o{ WEBHOOK_ENDPOINTS : owns
+    WEBHOOK_ENDPOINTS ||--o{ WEBHOOK_REQUESTS : captures
+    WEBHOOK_REQUESTS ||--o{ WEBHOOK_REPLAYS : replays
+
+    USERS {
+        uuid id PK
+        varchar name
+        varchar email UK
+        text password_hash
+        timestamptz created_at
+    }
+    WEBHOOK_ENDPOINTS {
+        uuid id PK
+        uuid user_id FK
+        varchar slug UK
+        varchar name
+        timestamptz created_at
+        timestamptz expires_at
+    }
+    WEBHOOK_REQUESTS {
+        uuid id PK
+        uuid endpoint_id FK
+        varchar method
+        jsonb headers
+        jsonb query_params
+        jsonb body
+        varchar content_type
+        timestamptz received_at
+    }
+    WEBHOOK_REPLAYS {
+        uuid id PK
+        uuid request_id FK
+        text destination_url
+        varchar status
+        int response_status
+        text response_body
+        int duration_ms
+        text error_message
+        timestamptz replayed_at
+    }
+```
 
 ---
 
-## API Documentation
+## API Reference
 
 All `/api/*` routes (except `/api/auth/register` and `/api/auth/login`) require `Authorization: Bearer <token>`.  
-All responses share a consistent JSON envelope (`{ success: true, data, ... }` or `{ success: false, error: { code, message, details? } }`).
+All endpoints return a consistent JSON envelope (`{ success: true, data, ... }` or `{ success: false, error: { code, message, details? } }`).
 
-### Authentication
-| Method | Route | Auth | Description |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/auth/register` | Public | Create user account (`201`) and return JWT |
-| `POST` | `/api/auth/login` | Public | Authenticate credentials (`200`) and return JWT |
-| `GET` | `/api/auth/me` | JWT | Fetch current user profile |
+| Group | Method | Endpoint | Auth | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| **Auth** | `POST` | `/api/auth/register` | Public | Create user account (`201`) and return JWT |
+| | `POST` | `/api/auth/login` | Public | Verify credentials (`200`) and return JWT |
+| | `GET` | `/api/auth/me` | JWT | Fetch authenticated user profile |
+| **Endpoints** | `POST` | `/api/endpoints` | JWT | Create endpoint (`{ name, expiresInMinutes? }`) |
+| | `GET` | `/api/endpoints` | JWT | List active (non-expired) endpoints for current user |
+| | `GET` | `/api/endpoints/:id` | JWT | Get single endpoint owned by current user |
+| | `DELETE` | `/api/endpoints/:id` | JWT | Delete endpoint (cascades requests & replays) |
+| **Ingestion** | `ALL` | `/webhook/:slug` | Public | Capture incoming webhook (`410 Gone` if expired) |
+| **Requests** | `GET` | `/api/endpoints/:id/requests` | JWT | Filter (`method`, `contentType`, `search`, `from`, `to`), sort, paginate |
+| | `GET` | `/api/requests` | JWT | Search/filter requests across all owned endpoints |
+| | `GET` | `/api/requests/:id` | JWT | Get full details of one captured request |
+| | `DELETE` | `/api/requests/:id` | JWT | Delete one captured request |
+| **Replay** | `POST` | `/api/requests/:id/replay` | JWT | Replay request to `{ destinationUrl }` (rate-limited + SSRF-guarded) |
+| | `GET` | `/api/requests/:id/replays` | JWT | List replay history for a request (newest first) |
 
-### Endpoints & Public Ingestion
-| Method | Route | Auth | Description |
-| :--- | :--- | :--- | :--- |
-| `POST` | `/api/endpoints` | JWT | Create endpoint (`{ name, expiresInMinutes? }`) |
-| `GET` | `/api/endpoints` | JWT | List active (non-expired) endpoints for current user |
-| `GET` | `/api/endpoints/:id` | JWT | Get single endpoint owned by current user |
-| `DELETE` | `/api/endpoints/:id` | JWT | Delete endpoint (cascades requests & replays) |
-| `ALL` | `/webhook/:slug` | Public | Capture incoming webhook (`410 Gone` if expired) |
+<details>
+<summary><strong>Socket.IO Real-Time Events &amp; Example Payloads</strong></summary>
 
-### Captured Requests & Replay
-| Method | Route | Auth | Description |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/api/endpoints/:id/requests` | JWT | Filter (`method`, `contentType`, `search`, `from`, `to`), sort (`sortBy`, `order`), and paginate (`page`, `limit`) |
-| `GET` | `/api/requests` | JWT | Search/filter requests across all endpoints owned by current user |
-| `GET` | `/api/requests/:id` | JWT | Get full details of one captured request |
-| `DELETE` | `/api/requests/:id` | JWT | Delete one captured request |
-| `POST` | `/api/requests/:id/replay` | JWT | Replay request to `{ destinationUrl }` (rate-limited + SSRF-protected) |
-| `GET` | `/api/requests/:id/replays` | JWT | List replay attempts for a request (newest first) |
-
-### Socket.IO Events
-- **Auth:** Client sends `{ token }` in `socket.handshake.auth`.
-- **Client → Server:** `join:endpoint` (verifies endpoint ownership in DB), `leave:endpoint`.
+- **Handshake Auth:** Client sends `{ token }` via `socket.handshake.auth`.
+- **Client → Server:** `join:endpoint` (validates endpoint ownership in PostgreSQL before joining `endpoint:<id>`), `leave:endpoint`.
 - **Server → Client:** `endpoint:created`, `endpoint:deleted`, `request:captured`, `request:deleted`, `replay:created`.
+
+```json
+// Example POST /api/requests/:id/replay response (201 Created)
+{
+  "success": true,
+  "data": {
+    "replay": {
+      "id": "c3b259b7-cc01-40bd-9afa-427066057556",
+      "request_id": "fbfbfff6-3589-494f-8804-147e2af72494",
+      "destination_url": "https://httpbin.org/anything",
+      "status": "success",
+      "response_status": 200,
+      "duration_ms": 529,
+      "error_message": null,
+      "replayed_at": "2026-12-14T13:20:24.363Z"
+    }
+  }
+}
+```
+
+</details>
 
 ---
 
 ## Technical & Security Decisions
 
-1. **DNS-Pinning SSRF Guard + Stream Cap (`ssrfGuard.js`, `replayService.js`):**
-   Checking DNS before `fetch()` leaves a TOCTOU window vulnerable to DNS rebinding (`TTL: 0`). The replay engine validates all resolved IPs (blocking `localhost`, `.local`, `.internal`, loopback, RFC1918, `100.64.0.0/10` CGNAT, cloud metadata `169.254.0.0/16`, multicast, and embedded URL credentials), disables redirects, pins the validated IP directly into Node's `http`/`https.request` `lookup`, enforces a `5000ms` timeout, and destroys response streams after `10KB` to prevent memory exhaustion.
-2. **Recursive Secret Redaction (`sanitize.js`):**
-   Sensitive keys (`authorization`, `cookie`, `x-api-key`, `password`, `token`, `api_key`, etc.) are scrubbed to `"[REDACTED]"` across headers, query parameters, and nested JSON payloads before persistence, and stripped when replaying.
-3. **App vs. Server Separation (`app.js` / `server.js`):**
-   Keeping Express + Socket.IO creation in `app.js` and `listen()` + background cleanup timers in `server.js` allows Supertest integration tests to run against `app` without port collisions.
-4. **Nginx Reverse Proxy in Containers (`frontend/nginx.conf`):**
-   Builds the React bundle once with Node and serves static assets via `nginx:alpine`, proxying `/api/`, `/webhook/`, and WebSocket `/socket.io/` upgrades to the `backend` container.
+1. **DNS-Pinning SSRF Guard + Stream Cap (`ssrfGuard.js`, `replayService.js`)** — Validating DNS before calling `fetch()` leaves a TOCTOU gap for DNS rebinding (`TTL: 0`). The replay engine validates every resolved IP (blocking `localhost`, `.local`, `.internal`, loopback, RFC1918, `100.64.0.0/10` CGNAT, `169.254.0.0/16` cloud metadata, multicast, and URL credentials), pins the verified IP directly into Node's `http`/`https.request` `lookup` callback, disables redirects, enforces a `5000ms` timeout, and destroys response streams once `10KB` is read to prevent OOM DoS.
+2. **Recursive Secret Redaction (`sanitize.js`)** — Sensitive keys (`authorization`, `cookie`, `x-api-key`, `password`, `token`, `api_key`, etc.) are scrubbed to `"[REDACTED]"` across headers, query parameters, and nested JSON bodies before persistence, and omitted during replay.
+3. **App vs. Server Separation (`app.js` / `server.js`)** — Isolating Express + Socket.IO setup in `app.js` from `.listen()` and background intervals in `server.js` allows Supertest integration tests to execute against `app` without port collisions.
+4. **Dual Local & Cloud PostgreSQL Config (`db.js`)** — Supports both local/container `DB_*` variables and cloud `DATABASE_URL` connection strings with automatic TLS detection (overridable via `DB_SSL=false`).
 
 ---
 
-## Setup Instructions
+## Quick Start
 
-### Option 1: Run Full Stack with Docker / Podman Compose
+### Option 1: Full Stack with Podman / Docker Compose
 
 ```bash
-# From project root (works with docker compose or podman compose)
+# Works with either podman compose or docker compose
 podman compose up --build
 ```
 
-- **Frontend:** `http://localhost:5173`
-- **Backend API:** `http://localhost:5000`
-- **PostgreSQL (host port):** `localhost:5433` (data persists in the `pgdata` volume; schema initializes automatically from `backend/db/init.sql`)
+| Service | URL / Port | Notes |
+| :--- | :--- | :--- |
+| Frontend (Nginx) | `http://localhost:5173` | Proxies `/api`, `/webhook`, and `/socket.io` |
+| Backend API | `http://localhost:5000` | Express 5 + Socket.IO |
+| PostgreSQL 16 | `localhost:5433` | Auto-runs `backend/db/init.sql`; persists via `pgdata` volume |
 
-To stop while keeping database data:
+Stop containers while keeping database data:
 ```bash
 podman compose down
 ```
 
-### Option 2: Run Locally Without Containers
+<details>
+<summary><strong>Option 2: Run Locally Without Containers</strong></summary>
 
-1. **PostgreSQL:** Create a database and run [`backend/db/init.sql`](backend/db/init.sql).
+1. Create a PostgreSQL database and execute [`backend/db/init.sql`](backend/db/init.sql).
 2. **Backend:**
    ```bash
    cd backend
    npm install
-   cp .env.example .env   # Fill in DB_* and a random 64-char hex JWT_SECRET
+   cp .env.example .env   # Configure DB_* and a 64-char hex JWT_SECRET
    npm run dev
    ```
 3. **Frontend:**
@@ -150,15 +248,17 @@ podman compose down
    npm run dev
    ```
 
+</details>
+
 ---
 
 ## Running Tests
 
-Backend tests use **Vitest** and **Supertest** (`tests/unit/securityUtils.test.js`, `tests/integration/api.test.js`, and `tests/integration/dbPersistence.test.js`):
+`backend/tests` contains **20 automated tests** across 3 suites using **Vitest** and **Supertest** (`securityUtils.test.js`, mocked `api.test.js`, and real-DB `dbPersistence.test.js`):
 
 ```bash
 cd backend
 npm test
 ```
 
-*(Unit and mocked API tests run without a database; `dbPersistence.test.js` runs automatically against PostgreSQL when `.env` credentials are configured and cleans up its temporary test rows in `afterAll`.)*
+*(Unit and mocked API tests run without a database; `dbPersistence.test.js` runs automatically when `.env` PostgreSQL credentials exist and cleans up temporary test rows via `ON DELETE CASCADE` in `afterAll`.)*

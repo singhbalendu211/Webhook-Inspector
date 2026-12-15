@@ -71,6 +71,10 @@ function prepareOutgoingRequest(original, safeUrl) {
   };
 }
 
+/**
+ * Sends an outbound HTTP/HTTPS request without auto-following redirects, pinning
+ * the already-validated DNS IP and destroying the stream after MAX_RESPONSE_BYTES.
+ */
 function sendPinnedHttpRequest({
   targetUrl,
   method,
@@ -103,7 +107,8 @@ function sendPinnedHttpRequest({
         headers,
         signal: AbortSignal.timeout(REPLAY_TIMEOUT_MS),
         lookup: (_hostname, opts, cb) => {
-          // Pin to the exact IP validated by assertSafeDestinationUrl (prevents DNS rebinding)
+          // Pin to the exact IP validated by assertSafeDestinationUrl (prevents DNS rebinding).
+          // Handle opts.all for Node 20+ Happy Eyeballs (autoSelectFamily) compatibility.
           if (opts && opts.all) {
             return cb(null, [{ address: pinnedAddress, family: pinnedFamily }]);
           }
@@ -122,6 +127,7 @@ function sendPinnedHttpRequest({
           }
 
           if (totalBytes >= MAX_RESPONSE_BYTES) {
+            // Abort early so a multi-MB/GB response stream cannot exhaust server RAM.
             res.destroy();
           }
         });

@@ -1,6 +1,8 @@
 import pg from "pg";
 const { Pool } = pg;
 
+// Enable TLS for remote cloud URLs while keeping local/Compose Postgres unencrypted unless DB_SSL=true.
+// Explicit DB_SSL=false overrides auto-detection (useful for container hostnames like "db").
 const useSsl =
   process.env.DB_SSL === "false"
     ? false
@@ -14,6 +16,7 @@ const useSsl =
 const pool = process.env.DATABASE_URL
   ? new Pool({
       connectionString: process.env.DATABASE_URL,
+      // Managed cloud Postgres providers often use private/self-signed CA chains.
       ssl: useSsl ? { rejectUnauthorized: false } : false,
       max: 10,
       idleTimeoutMillis: 30000,
@@ -38,4 +41,5 @@ pool.on("error", (err) => {
 });
 
 export const query = (text, params) => pool.query(text, params);
+// Closes idle pool sockets so integration tests exit immediately instead of waiting for idleTimeoutMillis.
 export const closePool = () => pool.end();

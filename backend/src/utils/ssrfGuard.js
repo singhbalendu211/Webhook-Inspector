@@ -4,6 +4,7 @@ import { AppError } from "./AppError.js";
 
 function isPrivateIPv4(ip) {
   const parts = ip.split(".").map(Number);
+  // Fail closed on malformed octets so parser edge cases never bypass SSRF checks.
   if (parts.length !== 4 || parts.some(Number.isNaN)) return true;
 
   const [a, b] = parts;
@@ -37,6 +38,10 @@ function isPrivateIP(ip) {
   return true;
 }
 
+/**
+ * Validates an outbound replay URL against SSRF targets and returns the resolved IP
+ * so the caller can pin the socket connection and prevent DNS rebinding (TOCTOU).
+ */
 export async function assertSafeDestinationUrl(rawUrl) {
   let parsed;
   try {

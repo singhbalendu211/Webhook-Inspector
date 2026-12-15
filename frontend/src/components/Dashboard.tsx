@@ -155,6 +155,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
 
   }, [onSocketStatusChange]);
 
+  // Keep room membership separate from filter effects so typing in search doesn't leave/rejoin rooms.
   useEffect(()=>{
     if(!selectedEndpointId) return;
 
@@ -173,6 +174,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
   useEffect(() => {
     const handleEndpointCreated = (created: Endpoint) => {
       setEndpoints((prev) =>
+        // Deduplicate against handleCreateEndpoint's optimistic HTTP 201 update.
         prev.some((ep) => ep.id === created.id) ? prev : [created, ...prev]
       );
     };
@@ -243,6 +245,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
       setActionError(null);
       const created = await createEndpoint(name);
       setEndpoints((prev) =>
+        // Deduplicate in case the Socket "endpoint:created" event arrives before this HTTP 201 resolves.
         prev.some((ep) => ep.id === created.id) ? prev : [created, ...prev]
       );
       setSelectedEndpointId(created.id);

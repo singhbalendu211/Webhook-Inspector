@@ -45,6 +45,7 @@ export async function findRequests(queryParams, fixedEndpointID = null, userId= 
     }
 
     if (parsed.to) {
+        // Expand date-only YYYY-MM-DD filters to end-of-day UTC so the full target day is included.
         const normalizedTo = /^\d{4}-\d{2}-\d{2}$/.test(parsed.to) ? `${parsed.to}T23:59:59.999Z` : parsed.to;
         values.push(new Date(normalizedTo).toISOString());
         conditions.push(`received_at<=$${values.length}`);
@@ -66,7 +67,7 @@ export async function findRequests(queryParams, fixedEndpointID = null, userId= 
     const total = countResult.rows[0].total;
     const totalPages = Math.ceil(total / limit);
 
-    //Fetch only this page's rows
+    //Fetch only this page's rows; wr.id DESC breaks ties when timestamps match so pagination stays stable.
     const paginatedValues = [...values, limit, offset];
     const orderByClause =
         sortColumn === "received_at"

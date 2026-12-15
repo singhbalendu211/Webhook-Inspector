@@ -28,6 +28,7 @@ import jwt from "jsonwebtoken";
 
 
 const app = express();
+// Trust one reverse-proxy hop (Nginx / Render) so express-rate-limit uses the real client IP.
 app.set("trust proxy", 1);
 const httpServer = http.createServer(app);
 const io = new Server(httpServer, {
@@ -40,6 +41,7 @@ const io = new Server(httpServer, {
 const getEndpointRoom = (endpointId) => `endpoint:${endpointId}`;
 const getUserRoom = (userId) => `user:${userId}`;
 
+// Authenticate Socket.IO handshakes so unauthenticated clients cannot join user or endpoint rooms.
 io.use((socket, next) => {
   const token = socket.handshake.auth?.token;
   if (!token) {
@@ -253,6 +255,8 @@ app.delete("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), asy
   }
 });
 
+// Intentionally public (no JWT) so external providers like Stripe/GitHub can deliver webhooks;
+// access relies on 96-bit random slugs, rate limits, and optional TTL expiry.
 app.all("/webhook/:slug", async (req, res, next) => {
   try {
     const { slug } = req.params;

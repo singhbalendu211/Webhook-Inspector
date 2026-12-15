@@ -80,6 +80,7 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
     try{
       const newReplay = await replayRequest(requestId, trimmed);
       setReplays((prev) =>
+        // Deduplicate in case the Socket "replay:created" event arrives before this HTTP 201 resolves.
         prev.some((r) => r.id === newReplay.id) ? prev : [newReplay, ...prev]
       );
 
