@@ -106,6 +106,10 @@ app.use("/webhook", webhookLimiter);
 
 const PORT= process.env.PORT || 5000;
 
+// Lightweight keep-alive probe for Render/Docker healthchecks & UptimeRobot (Express handles GET + HEAD).
+app.get("/health", (_req, res) => {
+  return sendSuccess(res, 200, { status: "ok" });
+});
 
 app.post("/api/auth/register", authLimiter, validateBody(registerSchema), async (req, res, next) => {
   try {

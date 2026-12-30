@@ -20,21 +20,38 @@ async function requestJson<T>(
   options?: RequestInit
 ): Promise<{ data: T; count?: number; pagination?: PaginationMeta }>{
 
-  const token= getAuthToken();
-  const res = await fetch(`${API_BASE_URL}${url}`, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...(options?.headers || {}),
-    },
-    ...options,
-  });
+  const token = getAuthToken();
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE_URL}${url}`, {
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options?.headers || {}),
+      },
+      ...options,
+    });
+  } catch {
+    throw new Error(
+      "Unable to reach the server. If the free-tier backend is waking up, please wait ~30s and try again."
+    );
+  }
 
-const json = (await res.json()) as ApiResponse<T>;
-if (!res.ok || !json.success){
-  throw new Error(!json.success ? json.error.message : "Request failed");
-}
-return { data: json.data, count: json.count, pagination: json.pagination };
+  let json: ApiResponse<T> | null = null;
+  try {
+    json = (await res.json()) as ApiResponse<T>;
+  } catch {
+    throw new Error(
+      res.status >= 502
+        ? "Server is starting up or temporarily unavailable. Please try again in a few seconds."
+        : "Unexpected response from server."
+    );
+  }
+
+  if (!res.ok || !json || !json.success) {
+    throw new Error(json && !json.success ? json.error.message : "Request failed");
+  }
+  return { data: json.data, count: json.count, pagination: json.pagination };
 
 }
 
