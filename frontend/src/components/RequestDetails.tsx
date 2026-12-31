@@ -173,10 +173,12 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
       <div>
         <h4 className="code-section-title">Replay Request</h4>
 
-        <form onSubmit={handleReplay}>
+        <form onSubmit={handleReplay} autoComplete="off">
           <div className="create-form-row">
             <input
               type="text"
+              name="replay-destination-url"
+              autoComplete="off"
               className="form-input"
               placeholder="https://api.yourapp.com/webhooks"
               value={destinationUrl}
@@ -193,6 +195,8 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
 
           <input
             type="password"
+            name="replay-resign-secret"
+            autoComplete="new-password"
             className="form-input form-input-secondary"
             placeholder="Test re-sign secret (optional — stamps fresh timestamp)"
             value={reSignSecret}

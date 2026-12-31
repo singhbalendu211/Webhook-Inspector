@@ -154,9 +154,12 @@ const EndpointCard = ({
           onSubmit={handleSaveSecret}
           onClick={(e) => e.stopPropagation()}
           className="endpoint-secret-form"
+          autoComplete="off"
         >
           <input
             type="password"
+            name="edit-hmac-secret"
+            autoComplete="new-password"
             value={secretInput}
             onChange={(e) => {
               setSecretInput(e.target.value);

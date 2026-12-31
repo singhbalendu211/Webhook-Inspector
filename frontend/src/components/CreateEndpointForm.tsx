@@ -26,10 +26,12 @@ const CreateEndpointForm = ({ onCreate }: CreateEndpointFormProps) => {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="create-form">
+    <form onSubmit={handleSubmit} className="create-form" autoComplete="off">
       <div className="create-form-row">
         <input
           type="text"
+          name="endpoint-name"
+          autoComplete="off"
           value={name}
           placeholder="e.g. Stripe Payments"
           onChange={(e) => {
@@ -44,6 +46,8 @@ const CreateEndpointForm = ({ onCreate }: CreateEndpointFormProps) => {
       </div>
       <input
         type="password"
+        name="hmac-signing-secret"
+        autoComplete="new-password"
         value={signingSecret}
         placeholder="HMAC signing secret (optional)"
         onChange={(e) => setSigningSecret(e.target.value)}
