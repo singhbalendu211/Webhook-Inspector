@@ -60,9 +60,21 @@ export async function getEndpoints(): Promise<Endpoint[]> {
   return result.data.endpoints;
 }
 
-export async function createEndpoint(name: string): Promise<Endpoint>{
-  const result= await requestJson<Endpoint>("/api/endpoints", { method: "POST", body: JSON.stringify({ name }) });
+export async function createEndpoint(name: string, signingSecret?: string): Promise<Endpoint>{
+  const payload = signingSecret ? { name, signingSecret } : { name };
+  const result= await requestJson<Endpoint>("/api/endpoints", { method: "POST", body: JSON.stringify(payload) });
   return result.data;
+}
+
+export async function updateEndpointSecret(
+  id: string,
+  signingSecret: string | null
+): Promise<Endpoint> {
+  const result = await requestJson<{ endpoint: Endpoint }>(`/api/endpoints/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ signingSecret }),
+  });
+  return result.data.endpoint;
 }
 
 export  async function deleteEndpoint(id: string): Promise<void>{
@@ -83,8 +95,13 @@ export async function getEndpointRequests(endpointId: string, filters: RequestQu
   return { requests: result.data.requests, pagination: result.pagination};
 }
 
-export async function replayRequest(requestId: string, destinationUrl: string): Promise<WebhookReplay>{
-  const result= await requestJson<{ replay: WebhookReplay }>(`/api/requests/${requestId}/replay`, { method: "POST", body: JSON.stringify({ destinationUrl }) });
+export async function replayRequest(
+  requestId: string,
+  destinationUrl: string,
+  reSignSecret?: string
+): Promise<WebhookReplay>{
+  const payload = reSignSecret ? { destinationUrl, reSignSecret } : { destinationUrl };
+  const result= await requestJson<{ replay: WebhookReplay }>(`/api/requests/${requestId}/replay`, { method: "POST", body: JSON.stringify(payload) });
   return result.data.replay;
 }
 

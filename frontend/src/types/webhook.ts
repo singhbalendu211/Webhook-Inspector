@@ -4,8 +4,11 @@ export interface Endpoint{
   slug: string;
   created_at: string;
   expires_at?: string | null;
+  has_signing_secret?: boolean;
   url?: string;
 }
+
+export type SignatureStatus = "verified" | "failed" | "none";
 
 export interface CapturedRequest {
    id: string;
@@ -15,6 +18,8 @@ export interface CapturedRequest {
    query_params: Record<string, string>;
    body: Record<string, unknown> | string | null;
    content_type: string;
+   signature_status?: SignatureStatus;
+   signature_detail?: string | null;
    received_at: string;
   }
 

@@ -4,7 +4,7 @@ import { getMethodBadgeClass } from "../utils/httpMethod";
 import CreateEndpointForm from "./CreateEndpointForm";
 import EndpointList from "./EndpointList";
 import RequestDetails from "./RequestDetails";
-import { getEndpoints, createEndpoint, deleteEndpoint, getEndpointRequests } from "../api/webhookApi";
+import { getEndpoints, createEndpoint, deleteEndpoint, updateEndpointSecret, getEndpointRequests } from "../api/webhookApi";
 import { socket } from "../lib/socket";
 import { formatDateTimeIST } from "../utils/dateTime";
 
@@ -184,12 +184,20 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
       setSelectedEndpointId((prev) => (prev === id ? null : prev));
     };
 
+    const handleEndpointUpdated = (updated: Endpoint) => {
+      setEndpoints((prev) =>
+        prev.map((ep) => (ep.id === updated.id ? updated : ep))
+      );
+    };
+
     socket.on("endpoint:created", handleEndpointCreated);
     socket.on("endpoint:deleted", handleEndpointDeleted);
+    socket.on("endpoint:updated", handleEndpointUpdated);
 
     return () => {
       socket.off("endpoint:created", handleEndpointCreated);
       socket.off("endpoint:deleted", handleEndpointDeleted);
+      socket.off("endpoint:updated", handleEndpointUpdated);
     };
   }, []);
 
@@ -240,10 +248,10 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     };
   }, [selectedEndpointId, methodFilter, debouncedSearch, sortOrder]);
 
-  async function handleCreateEndpoint(name: string) {
+  async function handleCreateEndpoint(name: string, signingSecret?: string) {
     try {
       setActionError(null);
-      const created = await createEndpoint(name);
+      const created = await createEndpoint(name, signingSecret);
       setEndpoints((prev) =>
         // Deduplicate in case the Socket "endpoint:created" event arrives before this HTTP 201 resolves.
         prev.some((ep) => ep.id === created.id) ? prev : [created, ...prev]
@@ -273,6 +281,14 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     }
   }
 
+  async function handleUpdateEndpointSecret(id: string, signingSecret: string | null) {
+    setActionError(null);
+    const updated = await updateEndpointSecret(id, signingSecret);
+    setEndpoints((prev) =>
+      prev.map((ep) => (ep.id === updated.id ? updated : ep))
+    );
+  }
+
   return (
     <main className="dashboard-grid">
       {/* Column 1: Endpoints */}
@@ -292,6 +308,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
             error={endpointsError}
             onSelect={(id) => setSelectedEndpointId(id)}
             onDelete={handleDeleteEndpoint}
+            onUpdateSecret={handleUpdateEndpointSecret}
           />
           {actionError && <div className="state-error" style={{ marginBottom: "10px" }}>{actionError}</div>}
         </div>
@@ -371,6 +388,24 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
                       <span className="request-content-type">
                         {req.content_type}
                       </span>
+                      {req.signature_status === "verified" && (
+                        <span
+                          className="sig-pill sig-pill-verified"
+                          style={{ marginLeft: "auto" }}
+                          title={req.signature_detail || "Signature verified"}
+                        >
+                          ✓ Verified
+                        </span>
+                      )}
+                      {req.signature_status === "failed" && (
+                        <span
+                          className="sig-pill sig-pill-failed"
+                          style={{ marginLeft: "auto" }}
+                          title={req.signature_detail || "Invalid signature"}
+                        >
+                          ✕ Invalid
+                        </span>
+                      )}
                     </div>
                     <div className="request-time">
                       {formatDateTimeIST(req.received_at)}

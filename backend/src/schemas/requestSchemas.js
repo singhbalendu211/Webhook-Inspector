@@ -45,4 +45,14 @@ export const replayRequestSchema = z.object({
     .trim()
     .min(1, "Destination URL cannot be empty")
     .max(2048, "Destination URL cannot exceed 2048 characters"),
+  reSignSecret: z
+    .preprocess(
+      emptyToUndefined,
+      z
+        .string({ error: "Re-sign secret must be a string" })
+        .trim()
+        .min(1, "Re-sign secret cannot be empty")
+        .max(255, "Re-sign secret cannot exceed 255 characters")
+        .optional()
+    ),
 });

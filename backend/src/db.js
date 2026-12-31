@@ -43,3 +43,14 @@ pool.on("error", (err) => {
 export const query = (text, params) => pool.query(text, params);
 // Closes idle pool sockets so integration tests exit immediately instead of waiting for idleTimeoutMillis.
 export const closePool = () => pool.end();
+
+// Idempotently ensure signature columns exist on long-lived DBs (e.g. Neon) without re-running init.sql.
+export async function ensureSignatureSchema() {
+  await pool.query(`
+    ALTER TABLE webhook_endpoints
+      ADD COLUMN IF NOT EXISTS signing_secret TEXT;
+    ALTER TABLE webhook_requests
+      ADD COLUMN IF NOT EXISTS signature_status VARCHAR(20) NOT NULL DEFAULT 'none',
+      ADD COLUMN IF NOT EXISTS signature_detail TEXT;
+  `);
+}

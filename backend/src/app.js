@@ -8,12 +8,13 @@ import { findRequests } from "./services/requestService.js";
 import { AppError } from "./utils/AppError.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { validateBody, validateParams } from "./middleware/validate.js";
-import { idParamSchema ,createEndpointSchema } from "./schemas/endpointSchemas.js";
+import { idParamSchema, createEndpointSchema, updateEndpointSecretSchema } from "./schemas/endpointSchemas.js";
 import { replayRequestSchema } from "./schemas/requestSchemas.js";
 import { getReplaysByRequestId, replayCapturedRequest } from "./services/replayService.js";
 import cors from "cors";
 import helmet from "helmet";
 import { sanitizeHeaders, sanitizePayload } from "./utils/sanitize.js";
+import { verifyIncomingSignature } from "./utils/signature.js";
 import {
   apiLimiter,
   authLimiter,
@@ -98,8 +99,12 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json({ limit: "1mb" }));
-app.use(express.text({ type: ["text/*", "application/xml"], limit: "1mb" }));
+// Capture exact raw request bytes before body parsers deserialize JSON/text so HMAC verification stays byte-accurate.
+const captureRawBody = (req, _res, buf) => {
+  req.rawBody = buf;
+};
+app.use(express.json({ limit: "1mb", verify: captureRawBody }));
+app.use(express.text({ type: ["text/*", "application/xml"], limit: "1mb", verify: captureRawBody }));
 
 app.use("/api", apiLimiter);
 app.use("/webhook", webhookLimiter);
@@ -188,11 +193,11 @@ app.get("/api/auth/me", requireAuth, async (req, res, next) => {
 
 app.post("/api/endpoints", requireAuth, validateBody(createEndpointSchema), async (req, res, next)=>{
     try {
-      const { name, expiresInMinutes } = req.body;
+      const { name, expiresInMinutes, signingSecret } = req.body;
        const slug= generateSlug();
        const expiresAt= expiresInMinutes? new Date(Date.now()+ expiresInMinutes * 60 * 1000): null;
-       const sql= "INSERT INTO webhook_endpoints ( user_id, slug, name, expires_at) VALUES ($1, $2, $3, $4) RETURNING id, slug, name, created_at, expires_at;";
-       const values=[req.user.id, slug, name, expiresAt];
+       const sql= "INSERT INTO webhook_endpoints ( user_id, slug, name, expires_at, signing_secret) VALUES ($1, $2, $3, $4, $5) RETURNING id, slug, name, created_at, expires_at, (signing_secret IS NOT NULL) AS has_signing_secret;";
+       const values=[req.user.id, slug, name, expiresAt, signingSecret ?? null];
 
        const result= await query(sql, values);
 
@@ -203,6 +208,7 @@ app.post("/api/endpoints", requireAuth, validateBody(createEndpointSchema), asyn
         url: "/webhook/" + result.rows[0].slug,
         created_at: result.rows[0].created_at,
         expires_at: result.rows[0].expires_at,
+        has_signing_secret: Boolean(result.rows[0].has_signing_secret),
       };
 
       io.to(getUserRoom(req.user.id)).emit("endpoint:created", createdEndpoint)
@@ -217,7 +223,7 @@ app.post("/api/endpoints", requireAuth, validateBody(createEndpointSchema), asyn
 
 app.get("/api/endpoints", requireAuth, async (req, res, next) => {
   try {
-    const sql = "SELECT id, slug, name, created_at, expires_at FROM webhook_endpoints WHERE user_id= $1 AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC;";
+    const sql = "SELECT id, slug, name, created_at, expires_at, (signing_secret IS NOT NULL) AS has_signing_secret FROM webhook_endpoints WHERE user_id= $1 AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC;";
     const result = await query(sql, [req.user.id]);
 
     return sendSuccess(res, 200, { endpoints: result.rows }, { count: result.rowCount });
@@ -229,13 +235,54 @@ app.get("/api/endpoints", requireAuth, async (req, res, next) => {
 app.get("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), async (req, res, next) => {
   try {
     const { id } = req.params;
-    const result = await query("SELECT * FROM webhook_endpoints WHERE id = $1 AND user_id=$2;", [id, req.user.id]);
+    const result = await query(
+      "SELECT id, slug, name, created_at, expires_at, (signing_secret IS NOT NULL) AS has_signing_secret FROM webhook_endpoints WHERE id = $1 AND user_id=$2;",
+      [id, req.user.id]
+    );
 
     if (result.rows.length === 0) {
       throw new AppError(404, "ENDPOINT_NOT_FOUND", "Endpoint not found");
     }
 
     return sendSuccess(res, 200, { endpoint: result.rows[0] });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Scenario 1 (e.g. Stripe): create endpoint URL first, then paste signing secret afterward (or clear with null/"").
+app.patch("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), validateBody(updateEndpointSecretSchema), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const rawSecret = req.body.signingSecret;
+    const nextSecret = typeof rawSecret === "string" && rawSecret.trim() !== "" ? rawSecret.trim() : null;
+
+    const sql = `
+      UPDATE webhook_endpoints
+      SET signing_secret = $1
+      WHERE id = $2 AND user_id = $3
+      RETURNING id, slug, name, created_at, expires_at, (signing_secret IS NOT NULL) AS has_signing_secret;
+    `;
+    const result = await query(sql, [nextSecret, id, req.user.id]);
+
+    if (result.rowCount === 0) {
+      throw new AppError(404, "ENDPOINT_NOT_FOUND", "Endpoint not found");
+    }
+
+    const row = result.rows[0];
+    const updatedEndpoint = {
+      id: row.id,
+      slug: row.slug,
+      name: row.name,
+      url: "/webhook/" + row.slug,
+      created_at: row.created_at,
+      expires_at: row.expires_at,
+      has_signing_secret: Boolean(row.has_signing_secret),
+    };
+
+    io.to(getUserRoom(req.user.id)).emit("endpoint:updated", updatedEndpoint);
+
+    return sendSuccess(res, 200, { endpoint: updatedEndpoint });
   } catch (error) {
     next(error);
   }
@@ -266,32 +313,43 @@ app.all("/webhook/:slug", async (req, res, next) => {
     const { slug } = req.params;
 
     // 1. Look up the endpoint by its slug
-    const endpointQuery = "SELECT id, expires_at FROM webhook_endpoints WHERE slug = $1;";
+    const endpointQuery = "SELECT id, expires_at, signing_secret FROM webhook_endpoints WHERE slug = $1;";
     const endpointResult = await query(endpointQuery, [slug]);
 
     if (endpointResult.rows.length === 0) {
       throw new AppError(404, "ENDPOINT_NOT_FOUND", "Webhook endpoint not found");
     }
 
-    const { id: endpointId, expires_at: expiresAt } = endpointResult.rows[0];
+    const {
+      id: endpointId,
+      expires_at: expiresAt,
+      signing_secret: signingSecret,
+    } = endpointResult.rows[0];
     if (expiresAt && new Date(expiresAt) <= new Date()) {
       throw new AppError(410, "ENDPOINT_EXPIRED", "This temporary webhook endpoint has expired");
     }
 
-    // 2. Prepare metadata
+    // 2. Verify HMAC signature against raw wire bytes BEFORE sanitizing/redacting payload
+    const signatureCheck = verifyIncomingSignature({
+      headers: req.headers,
+      rawBody: req.rawBody ?? Buffer.alloc(0),
+      signingSecret: signingSecret || null,
+    });
+
+    // 3. Prepare metadata
     const method = req.method;
     const sanitizedHeaders = sanitizeHeaders(req.headers);
     const queryParams = sanitizePayload(req.query ?? {});
     const body = sanitizePayload(req.body ?? null);
     const contentType = req.headers["content-type"] || "none";
 
-    // 3. Insert into webhook_requests
+    // 4. Insert into webhook_requests
     const insertSql = `
       INSERT INTO webhook_requests 
-        (endpoint_id, method, headers, query_params, body, content_type)
+        (endpoint_id, method, headers, query_params, body, content_type, signature_status, signature_detail)
       VALUES 
-        ($1, $2, $3, $4, $5, $6)
-      RETURNING id, endpoint_id, method, headers, query_params, body, content_type, received_at;
+        ($1, $2, $3, $4, $5, $6, $7, $8)
+      RETURNING id, endpoint_id, method, headers, query_params, body, content_type, signature_status, signature_detail, received_at;
     `;
 
     const values = [
@@ -300,7 +358,9 @@ app.all("/webhook/:slug", async (req, res, next) => {
       JSON.stringify(sanitizedHeaders),
       JSON.stringify(queryParams),
       JSON.stringify(body),
-      contentType
+      contentType,
+      signatureCheck.status,
+      signatureCheck.detail,
     ];
 
     const result = await query(insertSql, values);
@@ -310,7 +370,8 @@ app.all("/webhook/:slug", async (req, res, next) => {
     // 4. Return 200 OK to the webhook sender
     return sendSuccess(res, 200, {
         requestId: capturedRequest.id,
-        receivedAt: capturedRequest.received_at
+        receivedAt: capturedRequest.received_at,
+        signatureStatus: capturedRequest.signature_status ?? "none",
     }, {
         message: "Webhook captured successfully"
     });
@@ -409,14 +470,15 @@ app.delete("/api/requests/:id", requireAuth, validateParams(idParamSchema), asyn
 app.post("/api/requests/:id/replay", requireAuth, replayLimiter, validateParams(idParamSchema), validateBody(replayRequestSchema), async(req, res, next)=>{
   try {
   const {id} = req.params;
-  const{ destinationUrl} = req.body;
+  const { destinationUrl, reSignSecret } = req.body;
   const replay = await replayCapturedRequest(
     id,
     destinationUrl,
     req.user.id,
     (createdReplay, endpointId) => {
       io.to(getEndpointRoom(endpointId)).emit("replay:created", createdReplay);
-    }
+    },
+    reSignSecret ?? null
   );
   return sendSuccess(res, 201, { replay });
   } catch (error) {
