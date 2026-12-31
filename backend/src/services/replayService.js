@@ -3,6 +3,7 @@ import https from "node:https";
 import { query } from "../db.js";
 import { AppError } from "../utils/AppError.js";
 import { assertSafeDestinationUrl } from "../utils/ssrfGuard.js";
+import { buildReplaySignatureHeaders } from "../utils/signature.js";
 
 const MAX_RESPONSE_BYTES = 10 * 1024; // Cap captured response at 10KB to prevent OOM
 const REPLAY_TIMEOUT_MS = 5000;
@@ -32,7 +33,7 @@ function buildForwardHeaders(savedHeaders = {}) {
   return clean;
 }
 
-function prepareOutgoingRequest(original, safeUrl) {
+function prepareOutgoingRequest(original, safeUrl, reSignSecret = null) {
   const urlObj = new URL(safeUrl);
 
   // Re-attach non-redacted saved query parameters (e.g. ?ping=1)
@@ -61,6 +62,20 @@ function prepareOutgoingRequest(original, safeUrl) {
       typeof original.body === "string"
         ? original.body
         : JSON.stringify(original.body);
+  }
+
+  if (reSignSecret) {
+    delete headers["stripe-signature"];
+    delete headers["x-webhook-signature"];
+    delete headers["x-hub-signature-256"];
+    Object.assign(
+      headers,
+      buildReplaySignatureHeaders({
+        bodyString: body ?? "",
+        reSignSecret,
+        originalHeaders: original.headers,
+      })
+    );
   }
 
   return {
@@ -163,7 +178,8 @@ export async function replayCapturedRequest(
   requestId,
   destinationUrl,
   userId,
-  onReplayCreated
+  onReplayCreated,
+  reSignSecret = null
 ) {
   // 1. Retrieve the previously captured request (owned by this user)
   const requestResult = await query(
@@ -185,7 +201,8 @@ export async function replayCapturedRequest(
     await assertSafeDestinationUrl(destinationUrl);
   const { targetUrl, method, headers, body } = prepareOutgoingRequest(
     original,
-    safeUrl
+    safeUrl,
+    reSignSecret
   );
 
   // 3. Execute outgoing HTTP request and capture bounded status/body/errors

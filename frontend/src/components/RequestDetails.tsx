@@ -12,6 +12,7 @@ interface RequestDetailsProps {
 const RequestDetails = ({ request }: RequestDetailsProps) => {
  
   const [destinationUrl, setDestinationUrl] = useState(""); 
+  const [reSignSecret, setReSignSecret] = useState("");
   const [isReplaying, setIsReplaying] = useState(false); 
   const [replayError, setReplayError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: "success" | "error"; message: string; } | null>(null);
@@ -77,8 +78,13 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
     setReplayError(null);
 
     const requestId = request.id;
+    const trimmedReSign = reSignSecret.trim();
     try{
-      const newReplay = await replayRequest(requestId, trimmed);
+      const newReplay = await replayRequest(
+        requestId,
+        trimmed,
+        trimmedReSign || undefined
+      );
       setReplays((prev) =>
         // Deduplicate in case the Socket "replay:created" event arrives before this HTTP 201 resolves.
         prev.some((r) => r.id === newReplay.id) ? prev : [newReplay, ...prev]
@@ -144,26 +150,57 @@ const RequestDetails = ({ request }: RequestDetailsProps) => {
           <div className="meta-label">Request ID</div>
           <div className="meta-value">{request.id}</div>
         </div>
+
+        <div>
+          <div className="meta-label">Signature</div>
+          <div>
+            {request.signature_status === "verified" ? (
+              <span className="sig-pill sig-pill-verified">✓ Verified</span>
+            ) : request.signature_status === "failed" ? (
+              <span className="sig-pill sig-pill-failed">✕ Invalid</span>
+            ) : (
+              <span className="sig-pill sig-pill-none">Unsigned</span>
+            )}
+          </div>
+          {request.signature_detail && (
+            <div className="meta-value" style={{ marginTop: "4px", fontSize: "11.5px", color: "var(--text-muted)" }}>
+              {request.signature_detail}
+            </div>
+          )}
+        </div>
       </div>
 
       <div>
         <h4 className="code-section-title">Replay Request</h4>
 
-        <form onSubmit={handleReplay} className="create-form-row">
-          <input
-            type="text"
-            className="form-input"
-            placeholder="https://api.yourapp.com/webhooks"
-            value={destinationUrl}
-            onChange={(e) => {
-              setDestinationUrl(e.target.value);
-              if (replayError) setReplayError(null);
-            }}
-          />
+        <form onSubmit={handleReplay}>
+          <div className="create-form-row">
+            <input
+              type="text"
+              className="form-input"
+              placeholder="https://api.yourapp.com/webhooks"
+              value={destinationUrl}
+              onChange={(e) => {
+                setDestinationUrl(e.target.value);
+                if (replayError) setReplayError(null);
+              }}
+            />
 
-          <button type="submit" className="btn-primary" disabled={isReplaying}>
-            {isReplaying ? "Replaying..." : "Replay Request"}
-          </button>
+            <button type="submit" className="btn-primary" disabled={isReplaying}>
+              {isReplaying ? "Replaying..." : "Replay Request"}
+            </button>
+          </div>
+
+          <input
+            type="password"
+            className="form-input form-input-secondary"
+            placeholder="Test re-sign secret (optional — stamps fresh timestamp)"
+            value={reSignSecret}
+            onChange={(e) => setReSignSecret(e.target.value)}
+          />
+          <p className="replay-hint">
+            Delayed replays fail strict 5m timestamp checks unless re-signed with your test secret.
+          </p>
         </form>
         
         {replayError && (

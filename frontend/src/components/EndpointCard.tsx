@@ -6,6 +6,7 @@ interface EndpointCardProps {
   slug: string;
   createdAt: string;
   expiresAt?: string | null;
+  hasSigningSecret?: boolean;
   isSelected: boolean;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
@@ -17,6 +18,7 @@ const EndpointCard = ({
   slug,
   createdAt,
   expiresAt,
+  hasSigningSecret,
   isSelected,
   onSelect,
   onDelete,
@@ -29,7 +31,8 @@ const EndpointCard = ({
       <div className="endpoint-card-top">
         <h3 className="endpoint-name">
           <span>{name}</span>
-          {isSelected && <span className="active-pill">Active</span>}
+          {hasSigningSecret && <span className="sig-pill sig-pill-verified">HMAC</span>}
+          {isSelected && <span className="active-pill">active</span>}
         </h3>
 
         <button

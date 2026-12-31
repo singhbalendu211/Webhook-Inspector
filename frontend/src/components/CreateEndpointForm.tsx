@@ -1,11 +1,12 @@
 import { useState, type SubmitEvent } from "react";
 
 interface CreateEndpointFormProps {
-  onCreate: (name: string) => void;
+  onCreate: (name: string, signingSecret?: string) => void;
 }
 
 const CreateEndpointForm = ({ onCreate }: CreateEndpointFormProps) => {
   const [name, setName] = useState("");
+  const [signingSecret, setSigningSecret] = useState("");
   const [error, setError] = useState("");
 
   function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
@@ -17,8 +18,10 @@ const CreateEndpointForm = ({ onCreate }: CreateEndpointFormProps) => {
       return;
     }
 
-    onCreate(trimmed);
+    const trimmedSecret = signingSecret.trim();
+    onCreate(trimmed, trimmedSecret || undefined);
     setName("");
+    setSigningSecret("");
     setError("");
   }
 
@@ -39,6 +42,13 @@ const CreateEndpointForm = ({ onCreate }: CreateEndpointFormProps) => {
           + Create
         </button>
       </div>
+      <input
+        type="password"
+        value={signingSecret}
+        placeholder="HMAC signing secret (optional)"
+        onChange={(e) => setSigningSecret(e.target.value)}
+        className="form-input form-input-secondary"
+      />
       {error && <p className="form-error">{error}</p>}
     </form>
   );

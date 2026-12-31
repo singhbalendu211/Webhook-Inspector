@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import dns from "node:dns/promises";
 import https from "node:https";
@@ -314,5 +315,126 @@ describe("Replay Failures", () => {
     expect(res.status).toBe(201);
     expect(res.body.data.replay.status).toBe("failed");
     expect(res.body.data.replay.error_message).toBe("Request timed out after 5000ms");
+  });
+});
+
+describe("Webhook Signature Verification & Replay Re-signing", () => {
+  it("verifies valid Stripe-Signature on capture before payload redaction", async () => {
+    const secret = "whsec_endpoint_secret";
+    const payload = { event: "invoice.paid", password: "raw_secret_value" };
+    const rawJson = JSON.stringify(payload);
+    const now = Math.floor(Date.now() / 1000);
+    const sig = crypto
+      .createHmac("sha256", secret)
+      .update(`${now}.${rawJson}`)
+      .digest("hex");
+
+    query
+      .mockResolvedValueOnce({
+        rows: [{ id: ENDPOINT_ID, expires_at: null, signing_secret: secret }],
+        rowCount: 1,
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: REQUEST_ID,
+            endpoint_id: ENDPOINT_ID,
+            method: "POST",
+            headers: {},
+            query_params: {},
+            body: { event: "invoice.paid", password: "[REDACTED]" },
+            content_type: "application/json",
+            signature_status: "verified",
+            signature_detail: "Valid Stripe-Signature (HMAC-SHA256)",
+            received_at: "2026-12-30T10:00:00.000Z",
+          },
+        ],
+        rowCount: 1,
+      });
+
+    const res = await request(app)
+      .post("/webhook/wh_signed123")
+      .set("Content-Type", "application/json")
+      .set("Stripe-Signature", `t=${now},v1=${sig}`)
+      .send(rawJson);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.signatureStatus).toBe("verified");
+
+    const insertValues = query.mock.calls[1][1];
+    expect(insertValues[6]).toBe("verified");
+    expect(JSON.parse(insertValues[4]).password).toBe("[REDACTED]");
+  });
+
+  it("re-signs delayed replay requests with fresh timestamp when reSignSecret is provided", async () => {
+    vi.spyOn(dns, "lookup").mockResolvedValueOnce([
+      { address: "93.184.216.34", family: 4 },
+    ]);
+
+    let capturedOutgoingOptions = null;
+    vi.spyOn(https, "request").mockImplementationOnce((_url, opts, cb) => {
+      capturedOutgoingOptions = opts;
+      const fakeRes = new EventEmitter();
+      fakeRes.statusCode = 200;
+      const fakeReq = new EventEmitter();
+      fakeReq.write = vi.fn();
+      fakeReq.end = vi.fn(() => {
+        cb(fakeRes);
+        fakeRes.emit("data", Buffer.from("ok"));
+        fakeRes.emit("end");
+      });
+      return fakeReq;
+    });
+
+    query
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: REQUEST_ID,
+            endpoint_id: ENDPOINT_ID,
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "stripe-signature": "t=1000000000,v1=stale_old_sig",
+            },
+            query_params: {},
+            body: { event: "invoice.paid" },
+          },
+        ],
+        rowCount: 1,
+      })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: REPLAY_ID,
+            request_id: REQUEST_ID,
+            destination_url: "https://example.com/hook",
+            status: "success",
+            response_status: 200,
+            response_body: "ok",
+            duration_ms: 10,
+            error_message: null,
+            replayed_at: "2026-12-30T10:05:00.000Z",
+          },
+        ],
+        rowCount: 1,
+      });
+
+    const res = await request(app)
+      .post(`/api/requests/${REQUEST_ID}/replay`)
+      .set("Authorization", `Bearer ${userAToken}`)
+      .send({
+        destinationUrl: "https://example.com/hook",
+        reSignSecret: "whsec_local_c",
+      });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.replay.status).toBe("success");
+    expect(capturedOutgoingOptions.headers["stripe-signature"]).not.toBe(
+      "t=1000000000,v1=stale_old_sig"
+    );
+    expect(capturedOutgoingOptions.headers["stripe-signature"]).toMatch(
+      /^t=\d+,v1=[a-f0-9]{64}$/
+    );
   });
 });

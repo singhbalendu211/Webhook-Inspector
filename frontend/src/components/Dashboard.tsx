@@ -240,10 +240,10 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     };
   }, [selectedEndpointId, methodFilter, debouncedSearch, sortOrder]);
 
-  async function handleCreateEndpoint(name: string) {
+  async function handleCreateEndpoint(name: string, signingSecret?: string) {
     try {
       setActionError(null);
-      const created = await createEndpoint(name);
+      const created = await createEndpoint(name, signingSecret);
       setEndpoints((prev) =>
         // Deduplicate in case the Socket "endpoint:created" event arrives before this HTTP 201 resolves.
         prev.some((ep) => ep.id === created.id) ? prev : [created, ...prev]
@@ -371,6 +371,24 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
                       <span className="request-content-type">
                         {req.content_type}
                       </span>
+                      {req.signature_status === "verified" && (
+                        <span
+                          className="sig-pill sig-pill-verified"
+                          style={{ marginLeft: "auto" }}
+                          title={req.signature_detail || "Signature verified"}
+                        >
+                          ✓ Verified
+                        </span>
+                      )}
+                      {req.signature_status === "failed" && (
+                        <span
+                          className="sig-pill sig-pill-failed"
+                          style={{ marginLeft: "auto" }}
+                          title={req.signature_detail || "Invalid signature"}
+                        >
+                          ✕ Invalid
+                        </span>
+                      )}
                     </div>
                     <div className="request-time">
                       {formatDateTimeIST(req.received_at)}

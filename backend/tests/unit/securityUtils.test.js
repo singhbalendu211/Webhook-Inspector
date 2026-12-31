@@ -1,8 +1,13 @@
+import crypto from "node:crypto";
 import { describe, it, expect, vi, afterEach } from "vitest";
 import dns from "node:dns/promises";
 import { generateSlug } from "../../src/utils/token.js";
 import { sanitizeHeaders, sanitizePayload } from "../../src/utils/sanitize.js";
 import { assertSafeDestinationUrl } from "../../src/utils/ssrfGuard.js";
+import {
+  verifyIncomingSignature,
+  buildReplaySignatureHeaders,
+} from "../../src/utils/signature.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -86,5 +91,118 @@ describe("assertSafeDestinationUrl()", () => {
     await expect(assertSafeDestinationUrl("https://rebind.attacker.test")).rejects.toThrow(
       "Private or internal destinations are not allowed"
     );
+  });
+});
+
+describe("verifyIncomingSignature() & buildReplaySignatureHeaders()", () => {
+  const secret = "whsec_test_secret_123";
+  const rawBody = Buffer.from('{"event":"payment.succeeded","amount":4900}', "utf8");
+
+  it("verifies valid Stripe-Signature within 5-minute tolerance", () => {
+    const now = 1735550000;
+    const sig = crypto
+      .createHmac("sha256", secret)
+      .update(`${now}.`)
+      .update(rawBody)
+      .digest("hex");
+
+    const result = verifyIncomingSignature({
+      headers: { "Stripe-Signature": `t=${now},v1=${sig}` },
+      rawBody,
+      signingSecret: secret,
+      nowSeconds: now + 60,
+    });
+
+    expect(result.status).toBe("verified");
+  });
+
+  it("fails Stripe-Signature when timestamp is older than 5 minutes", () => {
+    const sentAt = 1735550000;
+    const sig = crypto
+      .createHmac("sha256", secret)
+      .update(`${sentAt}.`)
+      .update(rawBody)
+      .digest("hex");
+
+    const result = verifyIncomingSignature({
+      headers: { "stripe-signature": `t=${sentAt},v1=${sig}` },
+      rawBody,
+      signingSecret: secret,
+      nowSeconds: sentAt + 301,
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.detail).toContain("300s tolerance");
+  });
+
+  it("fails when body is tampered or secret mismatches", () => {
+    const now = 1735550000;
+    const sig = crypto
+      .createHmac("sha256", secret)
+      .update(`${now}.`)
+      .update(rawBody)
+      .digest("hex");
+
+    const result = verifyIncomingSignature({
+      headers: { "stripe-signature": `t=${now},v1=${sig}` },
+      rawBody: Buffer.from('{"event":"payment.succeeded","amount":99999}', "utf8"),
+      signingSecret: secret,
+      nowSeconds: now,
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.detail).toBe("Stripe-Signature mismatch");
+  });
+
+  it("verifies GitHub X-Hub-Signature-256 and handles missing headers", () => {
+    const ghSig = crypto
+      .createHmac("sha256", secret)
+      .update(rawBody)
+      .digest("hex");
+
+    expect(
+      verifyIncomingSignature({
+        headers: { "x-hub-signature-256": `sha256=${ghSig}` },
+        rawBody,
+        signingSecret: secret,
+      }).status
+    ).toBe("verified");
+
+    expect(
+      verifyIncomingSignature({
+        headers: {},
+        rawBody,
+        signingSecret: secret,
+      })
+    ).toEqual({ status: "failed", detail: "Missing signature header" });
+
+    expect(
+      verifyIncomingSignature({
+        headers: {},
+        rawBody,
+        signingSecret: null,
+      })
+    ).toEqual({ status: "none", detail: null });
+  });
+
+  it("re-signs delayed replay payload with a fresh verifiable timestamp", () => {
+    const replayNow = 1735565000;
+    const reSigned = buildReplaySignatureHeaders({
+      bodyString: rawBody.toString("utf8"),
+      reSignSecret: secret,
+      originalHeaders: { "x-hub-signature-256": "sha256=old" },
+      nowSeconds: replayNow,
+    });
+
+    expect(reSigned["stripe-signature"]).toMatch(new RegExp(`^t=${replayNow},v1=[a-f0-9]{64}$`));
+    expect(reSigned["x-hub-signature-256"]).toMatch(/^sha256=[a-f0-9]{64}$/);
+
+    const verified = verifyIncomingSignature({
+      headers: reSigned,
+      rawBody,
+      signingSecret: secret,
+      nowSeconds: replayNow + 5,
+    });
+    expect(verified.status).toBe("verified");
   });
 });

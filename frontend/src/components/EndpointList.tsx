@@ -35,6 +35,7 @@ const EndpointList = ({
             slug={endpoint.slug}
             createdAt={endpoint.created_at}
             expiresAt={endpoint.expires_at}
+            hasSigningSecret={endpoint.has_signing_secret}
             isSelected={endpoint.id === selectedId}
             onSelect={onSelect}
             onDelete={onDelete}

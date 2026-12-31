@@ -75,7 +75,7 @@ export async function findRequests(queryParams, fixedEndpointID = null, userId= 
             : `ORDER BY ${sortColumn} ${sortOrder}, received_at DESC, wr.id DESC`;
 
     const sql = `
-      SELECT wr.id, wr.endpoint_id, wr.method, wr.headers, wr.query_params, wr.body, wr.content_type, wr.received_at
+      SELECT wr.id, wr.endpoint_id, wr.method, wr.headers, wr.query_params, wr.body, wr.content_type, wr.signature_status, wr.signature_detail, wr.received_at
       ${fromClause}
       WHERE ${whereClause}
       ${orderByClause}
