@@ -8,7 +8,7 @@ import { findRequests } from "./services/requestService.js";
 import { AppError } from "./utils/AppError.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { validateBody, validateParams } from "./middleware/validate.js";
-import { idParamSchema ,createEndpointSchema } from "./schemas/endpointSchemas.js";
+import { idParamSchema, createEndpointSchema, updateEndpointSecretSchema } from "./schemas/endpointSchemas.js";
 import { replayRequestSchema } from "./schemas/requestSchemas.js";
 import { getReplaysByRequestId, replayCapturedRequest } from "./services/replayService.js";
 import cors from "cors";
@@ -245,6 +245,44 @@ app.get("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), async 
     }
 
     return sendSuccess(res, 200, { endpoint: result.rows[0] });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Scenario 1 (e.g. Stripe): create endpoint URL first, then paste signing secret afterward (or clear with null/"").
+app.patch("/api/endpoints/:id", requireAuth, validateParams(idParamSchema), validateBody(updateEndpointSecretSchema), async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const rawSecret = req.body.signingSecret;
+    const nextSecret = typeof rawSecret === "string" && rawSecret.trim() !== "" ? rawSecret.trim() : null;
+
+    const sql = `
+      UPDATE webhook_endpoints
+      SET signing_secret = $1
+      WHERE id = $2 AND user_id = $3
+      RETURNING id, slug, name, created_at, expires_at, (signing_secret IS NOT NULL) AS has_signing_secret;
+    `;
+    const result = await query(sql, [nextSecret, id, req.user.id]);
+
+    if (result.rowCount === 0) {
+      throw new AppError(404, "ENDPOINT_NOT_FOUND", "Endpoint not found");
+    }
+
+    const row = result.rows[0];
+    const updatedEndpoint = {
+      id: row.id,
+      slug: row.slug,
+      name: row.name,
+      url: "/webhook/" + row.slug,
+      created_at: row.created_at,
+      expires_at: row.expires_at,
+      has_signing_secret: Boolean(row.has_signing_secret),
+    };
+
+    io.to(getUserRoom(req.user.id)).emit("endpoint:updated", updatedEndpoint);
+
+    return sendSuccess(res, 200, { endpoint: updatedEndpoint });
   } catch (error) {
     next(error);
   }

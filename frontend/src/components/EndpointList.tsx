@@ -8,6 +8,7 @@ interface EndpointListProps {
   error: string | null;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
+  onUpdateSecret: (id: string, signingSecret: string | null) => Promise<void>;
 }
 
 const EndpointList = ({
@@ -17,6 +18,7 @@ const EndpointList = ({
   error,
   onSelect,
   onDelete,
+  onUpdateSecret,
 }: EndpointListProps) => {
   return (
     <div className="card-stack">
@@ -39,6 +41,7 @@ const EndpointList = ({
             isSelected={endpoint.id === selectedId}
             onSelect={onSelect}
             onDelete={onDelete}
+            onUpdateSecret={onUpdateSecret}
           />
         ))
       )}

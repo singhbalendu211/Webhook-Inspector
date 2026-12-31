@@ -437,4 +437,64 @@ describe("Webhook Signature Verification & Replay Re-signing", () => {
       /^t=\d+,v1=[a-f0-9]{64}$/
     );
   });
+
+  it("PATCH /api/endpoints/:id sets, clears, and isolates endpoint signing secrets", async () => {
+    query.mockResolvedValueOnce({
+      rows: [
+        {
+          id: ENDPOINT_ID,
+          slug: "wh_stripe123",
+          name: "Stripe Prod",
+          created_at: "2026-12-30T10:00:00.000Z",
+          expires_at: null,
+          has_signing_secret: true,
+        },
+      ],
+      rowCount: 1,
+    });
+
+    const setRes = await request(app)
+      .patch(`/api/endpoints/${ENDPOINT_ID}`)
+      .set("Authorization", `Bearer ${userAToken}`)
+      .send({ signingSecret: "whsec_from_stripe" });
+
+    expect(setRes.status).toBe(200);
+    expect(setRes.body.data.endpoint.has_signing_secret).toBe(true);
+    expect(setRes.body.data.endpoint.signing_secret).toBeUndefined();
+    expect(query.mock.calls[0][1]).toEqual(["whsec_from_stripe", ENDPOINT_ID, USER_A_ID]);
+
+    // Clearing secret with empty string sets DB value to null
+    query.mockResolvedValueOnce({
+      rows: [
+        {
+          id: ENDPOINT_ID,
+          slug: "wh_stripe123",
+          name: "Stripe Prod",
+          created_at: "2026-12-30T10:00:00.000Z",
+          expires_at: null,
+          has_signing_secret: false,
+        },
+      ],
+      rowCount: 1,
+    });
+
+    const clearRes = await request(app)
+      .patch(`/api/endpoints/${ENDPOINT_ID}`)
+      .set("Authorization", `Bearer ${userAToken}`)
+      .send({ signingSecret: "" });
+
+    expect(clearRes.status).toBe(200);
+    expect(clearRes.body.data.endpoint.has_signing_secret).toBe(false);
+    expect(query.mock.calls[1][1]).toEqual([null, ENDPOINT_ID, USER_A_ID]);
+
+    // Another user gets 404
+    query.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    const otherRes = await request(app)
+      .patch(`/api/endpoints/${ENDPOINT_ID}`)
+      .set("Authorization", `Bearer ${userBToken}`)
+      .send({ signingSecret: "whsec_hack" });
+
+    expect(otherRes.status).toBe(404);
+    expect(otherRes.body.error.code).toBe("ENDPOINT_NOT_FOUND");
+  });
 });

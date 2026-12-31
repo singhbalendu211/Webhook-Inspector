@@ -30,3 +30,12 @@ export const createEndpointSchema = z.object({
         .optional()
     ),
 })
+
+export const updateEndpointSecretSchema = z.object({
+  signingSecret: z
+    .string({ error: "signingSecret must be a string" })
+    .trim()
+    .max(255, "Signing secret cannot exceed 255 characters")
+    .nullable()
+    .optional(),
+});

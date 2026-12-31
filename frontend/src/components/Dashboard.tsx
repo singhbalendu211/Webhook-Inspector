@@ -4,7 +4,7 @@ import { getMethodBadgeClass } from "../utils/httpMethod";
 import CreateEndpointForm from "./CreateEndpointForm";
 import EndpointList from "./EndpointList";
 import RequestDetails from "./RequestDetails";
-import { getEndpoints, createEndpoint, deleteEndpoint, getEndpointRequests } from "../api/webhookApi";
+import { getEndpoints, createEndpoint, deleteEndpoint, updateEndpointSecret, getEndpointRequests } from "../api/webhookApi";
 import { socket } from "../lib/socket";
 import { formatDateTimeIST } from "../utils/dateTime";
 
@@ -184,12 +184,20 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
       setSelectedEndpointId((prev) => (prev === id ? null : prev));
     };
 
+    const handleEndpointUpdated = (updated: Endpoint) => {
+      setEndpoints((prev) =>
+        prev.map((ep) => (ep.id === updated.id ? updated : ep))
+      );
+    };
+
     socket.on("endpoint:created", handleEndpointCreated);
     socket.on("endpoint:deleted", handleEndpointDeleted);
+    socket.on("endpoint:updated", handleEndpointUpdated);
 
     return () => {
       socket.off("endpoint:created", handleEndpointCreated);
       socket.off("endpoint:deleted", handleEndpointDeleted);
+      socket.off("endpoint:updated", handleEndpointUpdated);
     };
   }, []);
 
@@ -273,6 +281,14 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
     }
   }
 
+  async function handleUpdateEndpointSecret(id: string, signingSecret: string | null) {
+    setActionError(null);
+    const updated = await updateEndpointSecret(id, signingSecret);
+    setEndpoints((prev) =>
+      prev.map((ep) => (ep.id === updated.id ? updated : ep))
+    );
+  }
+
   return (
     <main className="dashboard-grid">
       {/* Column 1: Endpoints */}
@@ -292,6 +308,7 @@ const Dashboard = ({ onSocketStatusChange }: DashboardProps) => {
             error={endpointsError}
             onSelect={(id) => setSelectedEndpointId(id)}
             onDelete={handleDeleteEndpoint}
+            onUpdateSecret={handleUpdateEndpointSecret}
           />
           {actionError && <div className="state-error" style={{ marginBottom: "10px" }}>{actionError}</div>}
         </div>

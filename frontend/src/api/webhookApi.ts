@@ -66,6 +66,17 @@ export async function createEndpoint(name: string, signingSecret?: string): Prom
   return result.data;
 }
 
+export async function updateEndpointSecret(
+  id: string,
+  signingSecret: string | null
+): Promise<Endpoint> {
+  const result = await requestJson<{ endpoint: Endpoint }>(`/api/endpoints/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ signingSecret }),
+  });
+  return result.data.endpoint;
+}
+
 export  async function deleteEndpoint(id: string): Promise<void>{
  await requestJson<{ message: string }>(`/api/endpoints/${id}`, { method: "DELETE" });
 }
