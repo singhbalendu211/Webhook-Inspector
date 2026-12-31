@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { formatDateIST, formatDateTimeIST } from "../utils/dateTime";
 
 interface EndpointCardProps {
@@ -30,6 +30,30 @@ const EndpointCard = ({
   const [secretInput, setSecretInput] = useState("");
   const [isSavingSecret, setIsSavingSecret] = useState(false);
   const [secretError, setSecretError] = useState<string | null>(null);
+  const [isCopied, setIsCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  async function handleCopyUrl(e: React.MouseEvent<HTMLButtonElement>) {
+    e.stopPropagation();
+    const baseUrl = (
+      import.meta.env.VITE_API_BASE_URL || window.location.origin
+    ).replace(/\/$/, "");
+    const fullUrl = `${baseUrl}/webhook/${slug}`;
+    try {
+      await navigator.clipboard.writeText(fullUrl);
+      setIsCopied(true);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setIsCopied(false), 1500);
+    } catch {
+      setSecretError("Clipboard access denied—please copy manually.");
+    }
+  }
 
   async function handleSaveSecret(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -90,7 +114,17 @@ const EndpointCard = ({
         </button>
       </div>
 
-      <code className="endpoint-slug">/webhook/{slug}</code>
+      <div className="endpoint-slug-row">
+        <code className="endpoint-slug">/webhook/{slug}</code>
+        <button
+          type="button"
+          className={`btn-copy-mini ${isCopied ? "copied" : ""}`}
+          onClick={handleCopyUrl}
+          title="Copy full webhook URL"
+        >
+          {isCopied ? "Copied!" : "Copy"}
+        </button>
+      </div>
 
       <div className="endpoint-footer">
         <div className="endpoint-meta">
